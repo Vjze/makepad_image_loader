@@ -18,6 +18,8 @@ pub struct State {
     pub(crate) thumb_textures: HashMap<usize, Texture>,
     pub(crate) thumb_order: Vec<usize>,
     pub(crate) thumb_in_flight: HashSet<usize>,
+    /// 解码失败的索引（负缓存）：避免坏图在每次 draw_walk 重建时反复触发后台解码。
+    pub(crate) failed_image_idxs: HashSet<usize>,
     /// 文件夹加载代际：每次切换文件夹时递增，用于丢弃旧文件夹遗留的后台解码结果。
     pub(crate) generation: u64,
     /// headless 自动加载标志：首帧若 `MAKEPAD_FOLDER` 环境变量存在则跳过系统对话框直接加载，
@@ -59,6 +61,7 @@ impl Default for State {
             thumb_textures: HashMap::new(),
             thumb_order: Vec::new(),
             thumb_in_flight: HashSet::new(),
+            failed_image_idxs: HashSet::new(),
             generation: 0,
             bootstrapped: false,
         }

@@ -2,6 +2,8 @@
 //! 与 Makepad 版 `App` 的 `load_image_paths` / `filter_image_paths` / `set_current_image`
 //! / `navigate_left|right` / `handle_open_image` 一一对应。
 
+use std::sync::atomic::Ordering;
+
 use crate::{FULL_MAX_DIM, State};
 
 pub fn apply_filter(s: &mut State, query: &str) {
@@ -91,18 +93,29 @@ pub fn load_current(s: &mut State) {
     let token = s.full_token;
     let generation = s.generation;
     s.full_loading = true;
+    s.full_error = false;
+    // 只有最新请求的解码结果才能写像素；旧线程解完后看到 token 不匹配就跳过 set。
+    s.full_active_token.store(token, Ordering::SeqCst);
 
     let pixels = s.full_pixels.clone();
     let results = s.full_results.clone();
+    let active_token = s.full_active_token.clone();
     std::thread::spawn(move || {
         // 解码时就缩到 FULL_MAX_DIM，不再物化全尺寸 RGBA8 再下采样。
-        if let Ok((w, h, rgba)) = image_loader_core::decode::decode_rgba8_scaled(
-            &path,
-            FULL_MAX_DIM as u32,
-        ) {
-            pixels.set(w, h, rgba);
+        let decoded = image_loader_core::decode::decode_rgba8_scaled(&path, FULL_MAX_DIM as u32);
+        let ok = decoded.is_ok();
+        if active_token.load(Ordering::SeqCst) == token {
+            match decoded {
+                Ok((w, h, rgba)) => pixels.set(w, h, rgba),
+                // 失败也写一张 1x1 透明图，避免迟到成功结果之外的旧图残留。
+                Err(_) => pixels.set(1, 1, vec![0, 0, 0, 0]),
+            }
         }
-        results.lock().unwrap().push((token, generation));
+        // ok 标志随结果一起回传，让 UI 进入错误态而不是继续显示加载中/旧图。
+        results
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((token, generation, ok));
         wake();
     });
 }

@@ -36,8 +36,7 @@ fn grid_layout(content_w: f32) -> (usize, f32) {
 }
 
 fn button(key: &str, label: &str, f: impl Fn(&mut State) + 'static) -> El {
-    el()
-        .key(key)
+    el().key(key)
         .h(26.0)
         .px(10.0)
         .radius(4.0)
@@ -52,8 +51,7 @@ fn button(key: &str, label: &str, f: impl Fn(&mut State) + 'static) -> El {
 }
 
 fn button_tx(key: &str, label: &str, f: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    el()
-        .key(key)
+    el().key(key)
         .h(26.0)
         .px(10.0)
         .radius(4.0)
@@ -68,8 +66,7 @@ fn button_tx(key: &str, label: &str, f: impl Fn(&mut State, &mut Tx) + 'static) 
 }
 
 fn halo(x: f32, y: f32, d: f32, color: Color, alpha: f32) -> El {
-    el()
-        .absolute(x, y)
+    el().absolute(x, y)
         .size(d, d)
         .radius(d * 0.5)
         .fill(color.alpha(alpha))
@@ -96,7 +93,11 @@ fn background() -> Vec<El> {
 }
 
 pub fn view(s: &State, _cx: &mut Cx<State>) -> El {
-    let root = col().w_full().h_full().fill(c("#12131a")).children(background());
+    let root = col()
+        .w_full()
+        .h_full()
+        .fill(c("#12131a"))
+        .children(background());
     if s.slideshow {
         root.child(slideshow_view(s))
     } else {
@@ -117,16 +118,11 @@ fn browser_view(s: &State) -> El {
 }
 
 fn sidebar(s: &State) -> El {
-    let header = row()
-        .w_full()
-        .h(30.0)
-        .pl(10.0)
-        .center_y()
-        .child(
-            text("文件列表")
-                .font(TextStyle::new(11.0, 500.0))
-                .color(c("#cccccc")),
-        );
+    let header = row().w_full().h(30.0).pl(10.0).center_y().child(
+        text("文件列表")
+            .font(TextStyle::new(11.0, 500.0))
+            .color(c("#cccccc")),
+    );
 
     let rows = s.tree_rows.len();
     let list = col()
@@ -144,7 +140,9 @@ fn sidebar(s: &State) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: false })
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
         .child(list);
 
     col()
@@ -167,7 +165,11 @@ fn tree_row(s: &State, i: usize) -> El {
         "·"
     };
     let selected = r.image_idx.is_some() && r.image_idx == actions::current_image_idx(s);
-    let fill = if selected { c("#343644") } else { Color::TRANSPARENT };
+    let fill = if selected {
+        c("#343644")
+    } else {
+        Color::TRANSPARENT
+    };
 
     let mut line = row()
         .w_full()
@@ -232,18 +234,26 @@ fn toolbar(s: &State) -> El {
         .gap(8.0)
         .center_y()
         .fill(c("#1f2029"))
-        .child(button("sidebar-toggle", "☰ 文件列表", actions::toggle_sidebar))
-        .child(button_tx("open-folder", "打开文件夹", |_: &mut State, tx: &mut Tx| {
-            let options = FileDialogOptions {
-                title: "选择图片文件夹".to_string(),
-                ..Default::default()
-            };
-            tx.open_folder(options, |s: &mut State, result, _| {
-                if let Ok(Some(path)) = result {
-                    scan::start(s, path);
-                }
-            });
-        }))
+        .child(button(
+            "sidebar-toggle",
+            "☰ 文件列表",
+            actions::toggle_sidebar,
+        ))
+        .child(button_tx(
+            "open-folder",
+            "打开文件夹",
+            |_: &mut State, tx: &mut Tx| {
+                let options = FileDialogOptions {
+                    title: "选择图片文件夹".to_string(),
+                    ..Default::default()
+                };
+                tx.open_folder(options, |s: &mut State, result, _| {
+                    if let Ok(Some(path)) = result {
+                        scan::start(s, path);
+                    }
+                });
+            },
+        ))
         .child(
             text(count)
                 .font(TextStyle::new(12.0, 400.0))
@@ -271,18 +281,12 @@ fn scan_bar(s: &State) -> El {
         let short: String = s.scan_current.chars().take(32).collect();
         format!("扫描中 {}/{} · {}", s.scan_visited, s.scan_total, short)
     };
-    let track = el()
-        .w(180.0)
-        .h(8.0)
-        .radius(4.0)
-        .fill(c("#33343f"))
-        .child(
-            el()
-                .w((180.0 * ratio).max(0.0))
-                .h(8.0)
-                .radius(4.0)
-                .fill(c("#54d5ff")),
-        );
+    let track = el().w(180.0).h(8.0).radius(4.0).fill(c("#33343f")).child(
+        el().w((180.0 * ratio).max(0.0))
+            .h(8.0)
+            .radius(4.0)
+            .fill(c("#54d5ff")),
+    );
 
     row()
         .key("scan-bar")
@@ -394,7 +398,9 @@ fn grid(s: &State) -> El {
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: false })
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
         // 布局完成后把真实宽度写回 state：侧栏展开/收起或窗口缩放时，列数会跟着重算。
         .on_layout(|s: &mut State, rect: [f32; 4]| {
             if (rect[2] - s.grid_w).abs() > 0.5 {
@@ -433,16 +439,12 @@ fn card(s: &State, idx: usize, card_w: f32) -> El {
         .clip_rounded(8.0)
         .fill(c("#1b1c24"))
         .pixels_fit(&pixels, SurfaceFit::Fill);
-    let label = row()
-        .w_full()
-        .h(18.0)
-        .center()
-        .child(
-            text(name)
-                .font(TextStyle::new(12.0, 400.0))
-                .color(c("#b8bcd0"))
-                .truncate(),
-        );
+    let label = row().w_full().h(18.0).center().child(
+        text(name)
+            .font(TextStyle::new(12.0, 400.0))
+            .color(c("#b8bcd0"))
+            .truncate(),
+    );
 
     col()
         .key(format!("card-{idx}"))
@@ -473,11 +475,7 @@ fn slideshow_view(s: &State) -> El {
         .clip_rounded(0.0)
         .on_wheel(|s: &mut State, e: WheelEvent, _: &mut Tx| {
             let n = (e.dy.abs() / 200.0).clamp(0.005, 0.06);
-            let factor = if e.dy > 0.0 {
-                1.0 / (1.0 + n)
-            } else {
-                1.0 + n
-            };
+            let factor = if e.dy > 0.0 { 1.0 / (1.0 + n) } else { 1.0 + n };
             actions::zoom(s, factor);
             true
         })
@@ -502,8 +500,7 @@ fn slideshow_view(s: &State) -> El {
         // pixels_fit(Fit) 自动按图片比例居中留黑边；pan 用 absolute 偏移，zoom 用 scale
         // 绕中心缩放，都不需要预先知道舞台尺寸。
         stage = stage.child(
-            el()
-                .absolute(s.pan_x, s.pan_y)
+            el().absolute(s.pan_x, s.pan_y)
                 .w_full()
                 .h_full()
                 .pixels_fit(&s.full_pixels, SurfaceFit::Fit)
@@ -511,15 +508,17 @@ fn slideshow_view(s: &State) -> El {
         );
     } else {
         stage = stage.child(
-            col()
-                .w_full()
-                .h_full()
-                .center()
-                .child(
-                    text(if s.full_loading { "加载中…" } else { "无图片" })
-                        .font(TextStyle::new(16.0, 400.0))
-                        .color(c("#8a8fa5")),
-                ),
+            col().w_full().h_full().center().child(
+                text(if s.full_loading {
+                    "加载中…"
+                } else if s.full_error {
+                    "图片解码失败"
+                } else {
+                    "无图片"
+                })
+                .font(TextStyle::new(16.0, 400.0))
+                .color(c("#8a8fa5")),
+            ),
         );
     }
 
@@ -537,7 +536,11 @@ fn slideshow_view(s: &State) -> El {
         .gap(10.0)
         .center_y()
         .fill(c("#171820"))
-        .child(button("slideshow-close", "返回 (Esc)", actions::close_slideshow))
+        .child(button(
+            "slideshow-close",
+            "返回 (Esc)",
+            actions::close_slideshow,
+        ))
         .child(
             text(name)
                 .font(TextStyle::new(12.0, 400.0))
@@ -574,20 +577,15 @@ fn slideshow_view(s: &State) -> El {
                 .color(c("#dddddd")),
         );
 
-    col()
-        .w_full()
-        .h_full()
-        .fill(c("#0a0a0e"))
-        .child(bar)
-        .child(
-            row()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .child(left_button)
-                .child(stage)
-                .child(right_button),
-        )
+    col().w_full().h_full().fill(c("#0a0a0e")).child(bar).child(
+        row()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(left_button)
+            .child(stage)
+            .child(right_button),
+    )
 }
 
 #[cfg(test)]

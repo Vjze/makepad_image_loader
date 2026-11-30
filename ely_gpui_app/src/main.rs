@@ -1083,10 +1083,23 @@ fn background_blobs() -> impl IntoElement {
 }
 
 /// 打开文件夹对话框（模态），选中后立即启动后台流式扫描。
+/// 对话框放到独立线程：Windows 上 rfd 自行初始化 COM STA，主线程消息循环不被模态泵卡住。
 fn open_folder(model: Entity<AppState>, cx: &mut App) {
-    if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-        start_scan(folder, model, cx);
-    }
+    cx.spawn(async move |cx| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(rfd::FileDialog::new().pick_folder());
+        });
+        let folder = cx
+            .background_executor()
+            .spawn(async move { rx.recv().ok().flatten() })
+            .await;
+        if let Some(folder) = folder {
+            let target = model.clone();
+            cx.update(move |cx: &mut App| start_scan(folder, target, cx));
+        }
+    })
+    .detach();
 }
 
 /// 启动一次后台扫描：先统计总数，再流式扫描；每发现一张图片就发一条消息，
@@ -1142,6 +1155,10 @@ fn start_scan(folder: PathBuf, model: Entity<AppState>, cx: &mut App) {
 
 /// 在 filtered 图片列表内按 delta 切换当前图片。
 fn navigate(s: &mut AppState, delta: i32) {
+    // clamp(0, -1) 会在 min > max 时 panic；扫描刚开始/过滤为空时 n == 0。
+    if s.filtered_idxs.is_empty() {
+        return;
+    }
     if let Some(i) = s.current_image_idx {
         let n = s.filtered_idxs.len() as i32;
         let ni = (i as i32 + delta).clamp(0, n - 1);

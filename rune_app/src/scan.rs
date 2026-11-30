@@ -4,6 +4,7 @@
 //! 换成 Rune 的 `Waker`，消息经共享队列在 `poll` 里消费。
 
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -66,6 +67,7 @@ pub fn start(s: &mut State, path: PathBuf) {
     s.thumb_pixels.clear();
     s.thumb_live.clear();
     s.thumb_recent.clear();
+    s.thumb_keep.clear();
     s.tree = None;
     s.tree_rows.clear();
     s.expanded.clear();
@@ -78,7 +80,12 @@ pub fn start(s: &mut State, path: PathBuf) {
     s.img_w = 0.0;
     s.img_h = 0.0;
     s.full_token = s.full_token.wrapping_add(1);
+    s.full_active_token.store(s.full_token, Ordering::SeqCst);
+    // 上一文件夹的全图像素不能留着：失败或切文件夹时 UI 会按 img_w==0 走占位分支，
+    // 但 Pixels 里仍持有旧位图，既占图集又可能在竞态下被显示。
+    s.full_pixels.set(1, 1, vec![0, 0, 0, 0]);
     s.full_loading = false;
+    s.full_error = false;
     s.full_results.lock().unwrap().clear();
     s.sidebar_open = false;
 

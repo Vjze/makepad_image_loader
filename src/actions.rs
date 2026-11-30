@@ -17,3 +17,11 @@ pub struct ThumbDecoded {
     /// 解码结果所属的文件夹代际，与 State::generation 比对以丢弃过期结果。
     pub generation: u64,
 }
+
+/// 后台线程解码缩略图失败。必须回传，否则 `thumb_in_flight` / `loaded_image_idxs`
+/// 会永久残留该索引，坏图一多就再也无法加载任何缩略图。
+#[derive(Debug, Clone)]
+pub struct ThumbFailed {
+    pub image_idx: usize,
+    pub generation: u64,
+}

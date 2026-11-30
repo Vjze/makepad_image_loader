@@ -10,11 +10,12 @@ mod ui;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use image_loader_core::cache::ThumbnailCache;
+use image_loader_core::cache::{ThumbEvent, ThumbnailCache};
 use image_loader_core::scanner::{FileTreeData, FileTreeNode};
 use image_loader_core::thumbnail::{THUMB_MAX_BITMAPS, THUMB_MAX_IN_FLIGHT};
 use rune::{AppSpec, Key, KeyEvent, Pixels, Tx, Waker};
@@ -63,13 +64,18 @@ pub struct State {
     pub thumb_cache: Arc<ThumbnailCache>,
     /// `ThumbnailCache` 的 ready channel 由 setup 里的桥接线程转到这里。
     pub thumb_ready: Arc<Mutex<Vec<usize>>>,
-    pub thumb_rx: Option<Receiver<usize>>,
+    pub thumb_rx: Option<Receiver<ThumbEvent>>,
 
     // ---- 全图 ----
     pub full_pixels: Pixels,
-    pub full_results: Arc<Mutex<Vec<(u64, u64)>>>,
+    /// (token, generation, 解码成功?)——失败也要回报，避免界面停在「加载中」或显示旧图。
+    pub full_results: Arc<Mutex<Vec<(u64, u64, bool)>>>,
+    /// 当前允许写入 `full_pixels` 的 token。解码线程在 `set` 前校验，
+    /// 防止迟到的旧文件夹结果覆盖新图（只校验元数据是不够的）。
+    pub full_active_token: Arc<AtomicU64>,
     pub full_token: u64,
     pub full_loading: bool,
+    pub full_error: bool,
     pub img_w: f32,
     pub img_h: f32,
 
@@ -116,8 +122,10 @@ fn init() -> State {
         thumb_rx: Some(thumb_rx),
         full_pixels: Pixels::new(),
         full_results: Arc::new(Mutex::new(Vec::new())),
+        full_active_token: Arc::new(AtomicU64::new(0)),
         full_token: 0,
         full_loading: false,
+        full_error: false,
         img_w: 0.0,
         img_h: 0.0,
         grid_w: 1000.0,
@@ -142,9 +150,12 @@ fn setup(s: &mut State, wake: Waker) {
     if let Some(rx) = s.thumb_rx.take() {
         let ready = s.thumb_ready.clone();
         std::thread::spawn(move || {
-            for idx in rx {
-                ready.lock().unwrap().push(idx);
-                wake();
+            for event in rx {
+                // 失败已由 core 负缓存记录；只有成功结果需要上传像素。
+                if event.is_ready() {
+                    ready.lock().unwrap().push(event.index());
+                    wake();
+                }
             }
         });
     }
@@ -175,24 +186,35 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    // 重试补发：首次进入可见缓冲时 `ThumbnailCache::request` 受 `max_in_flight` 上限拦截会
-    // 直接丢弃请求；而进了 `thumb_live` 的索引不会再触发「entering」，于是永久空白
-    // （这就是「缩略图很多不显示」的根因）。这里每帧把「应当显示」却「既没缓存、也没在途」
-    // 的索引重新 `request`——`request` 对已缓存/在途的索引幂等返回，对在途槽一空出就补上，
-    // 直到 `thumb_keep` 里的缩略图全部解码完成。
+    // 补发请求：core 的 `request` 现在会把超出在途上限的任务排队，不再静默丢弃；
+    // 这里只需为「应显示、但既没有像素、也不在缓存/在途/队列里」的索引补一次请求。
+    // 跳过 `thumb_live` 很关键：`take_rgba` 已把数据交给 Pixels，若每帧再 request
+    // 就会对同一张图无限重复解码（每次完成又唤醒下一帧）。
     for &idx in &s.thumb_keep {
+        if s.thumb_live.contains(&idx) || s.thumb_cache.is_known(idx) {
+            continue;
+        }
         if let Some(path) = s.image_paths.get(idx).cloned() {
             s.thumb_cache.request(idx, path);
         }
     }
 
-    let results: Vec<(u64, u64)> = s.full_results.lock().unwrap().drain(..).collect();
-    for (token, generation) in results {
+    let results: Vec<(u64, u64, bool)> = s.full_results.lock().unwrap().drain(..).collect();
+    for (token, generation, ok) in results {
         if token == s.full_token && generation == s.generation {
-            let (w, h) = s.full_pixels.size();
-            s.img_w = w as f32;
-            s.img_h = h as f32;
             s.full_loading = false;
+            if ok {
+                let (w, h) = s.full_pixels.size();
+                s.img_w = w as f32;
+                s.img_h = h as f32;
+                s.full_error = false;
+            } else {
+                // 解码失败：把旧像素替换成 1x1 透明图并回到错误态，绝不残留上一张。
+                s.full_pixels.set(1, 1, vec![0, 0, 0, 0]);
+                s.img_w = 0.0;
+                s.img_h = 0.0;
+                s.full_error = true;
+            }
             changed = true;
         }
     }

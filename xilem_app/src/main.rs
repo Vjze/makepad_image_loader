@@ -19,8 +19,8 @@ use std::time::Instant;
 
 use tokio::sync::mpsc::UnboundedSender;
 
-use image_loader_core::cache::ThumbnailCache;
-use image_loader_core::decode::decode_rgba8;
+use image_loader_core::cache::{ThumbEvent, ThumbnailCache};
+use image_loader_core::decode::decode_rgba8_scaled;
 use image_loader_core::scanner::{FileTreeNode, ScanResult, scan_directory};
 use image_loader_core::thumbnail::{THUMB_MAX_BITMAPS, THUMB_MAX_IN_FLIGHT};
 
@@ -101,6 +101,8 @@ const SIDEBAR_PX: f64 = 220.0;
 const ZOOM_MIN: f64 = 0.05;
 const ZOOM_MAX: f64 = 25.0;
 const ZOOM_STEP: f64 = 1.1;
+/// 全图最长边上限（与 Rune 版一致），避免把超大原图整张物化成 RGBA8。
+const FULL_MAX_DIM: u32 = 2048;
 
 // ---------------------------------------------------------------------------
 // 应用状态
@@ -147,19 +149,20 @@ enum BgRequest {
     /// 让 worker 在后台线程打开文件夹选择对话框（rfd 在 Windows 上支持非主线程调用），
     /// 选中后立即在同线程扫描并回传 `ScanDone`；用户取消则回传 `PickCancelled`。
     /// 主线程从此没有任何模态对话框 / 阻塞调用。
-    PickFolder,
+    PickFolder(u64),
     /// 直接扫描指定目录（诊断/自动化钩子 `IMG_AUTO_DIR` 使用）。
-    Scan(std::path::PathBuf),
-    Decode(usize, std::path::PathBuf),
+    Scan(std::path::PathBuf, u64),
+    Decode(usize, std::path::PathBuf, u64),
     /// 由缩略图桥接线程转发：来自 `ThumbnailCache` 后台解码完成通知的索引。
     ThumbReady(usize),
 }
 
 /// 后台 worker → 主线程的回传结果，由 `on_response` 落到 `AppState`。
+/// 扫描 / 整图解码结果都带发起时的代际，主线程据此丢弃换文件夹前的旧结果。
 #[derive(Debug)]
 enum BgResponse {
-    ScanDone(ScanResult),
-    DecodeDone(FullResult),
+    ScanDone(ScanResult, u64),
+    DecodeDone(FullResult, u64),
     ThumbReady(usize),
     /// 用户取消了文件夹选择，主线程恢复非加载态。
     PickCancelled,
@@ -176,7 +179,7 @@ struct AppState {
     generation: u64,
     expanded_folders: std::collections::HashSet<String>,
     thumb_cache: std::sync::Arc<ThumbnailCache>,
-    thumb_rx: std::sync::Arc<std::sync::Mutex<std::sync::mpsc::Receiver<usize>>>,
+    thumb_rx: std::sync::Arc<std::sync::Mutex<std::sync::mpsc::Receiver<ThumbEvent>>>,
     thumb_brushes: std::collections::HashMap<usize, ImageBrush>,
     full_image: Option<ImageBrush>,
     full_image_size: Option<Size>,
@@ -260,21 +263,22 @@ impl AppState {
         self.current_image_idx = None;
         self.current_original_idx = None;
         self.thumb_brushes.clear();
+        // clear() 自身会递增缓存代际，使上一文件夹的在途结果作废。
         self.thumb_cache.clear();
-        self.thumb_cache.bump_generation();
         self.generation = self.generation.wrapping_add(1);
         self.scanning = true;
         if let Some(tx) = &self.bg_tx {
-            let _ = tx.send(BgRequest::PickFolder);
+            let _ = tx.send(BgRequest::PickFolder(self.generation));
         }
     }
 
     /// 后台线程完成目录扫描后回传主线程填充 UI。
-    fn on_scan_done(&mut self, scan: ScanResult) {
-        eprintln!(
-            "DBG[main] on_scan_done called, {} images",
-            scan.image_paths.len()
-        );
+    fn on_scan_done(&mut self, scan: ScanResult, generation: u64) {
+        // 用户可能已经切换/关闭了文件夹：旧扫描结果绝不覆盖当前状态。
+        if generation != self.generation {
+            eprintln!("DBG[main] 丢弃过期 ScanDone gen={generation} current={}", self.generation);
+            return;
+        }
         self.image_paths = scan.image_paths;
         self.file_tree_data = Some(scan.tree);
         self.file_tree_open = true;
@@ -285,7 +289,8 @@ impl AppState {
         }
         self.recompute_filtered("");
         self.scanning = false;
-        self.generation = self.generation.wrapping_add(1);
+        // 不再在这里 bump：代际只在打开/关闭文件夹时变化，否则会把本次扫描
+        // 刚发出的全图解码请求误判为过期结果。
         // 诊断钩子：IMG_AUTO_SLIDESHOW=1 时，扫描完成后自动进入幻灯片模式，
         // 便于用脚本发送按键来验证幻灯片的 action 路由与键盘操作。
         if std::env::var("IMG_AUTO_SLIDESHOW").is_ok() {
@@ -322,6 +327,9 @@ impl AppState {
         self.file_tree_open = false;
         self.expanded_folders.clear();
         self.thumb_brushes.clear();
+        // 关键：关闭文件夹也要让在途缩略图/全图结果作废，否则旧文件夹的后台结果
+        // 会通过 core 的代际检查落库并通知回来，重新填进已清空的 UI。
+        self.thumb_cache.clear();
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -347,11 +355,12 @@ impl AppState {
     }
 
     fn set_current_image(&mut self, filtered_idx: Option<usize>) {
-        self.current_image_idx = filtered_idx;
+        // 过滤索引可能在扫描/重建期间变化：越界时退化为「无当前图」，不能直接下标。
+        let original_idx = filtered_idx.and_then(|fi| self.filtered_image_idxs.get(fi).copied());
+        self.current_image_idx = if original_idx.is_some() { filtered_idx } else { None };
         self.image_version += 1; // 重置缩放
-        match filtered_idx {
-            Some(fi) => {
-                let original = self.filtered_image_idxs[fi];
+        match original_idx {
+            Some(original) => {
                 self.current_original_idx = Some(original);
                 // 先清空，等待后台解码完成（避免看到上一张图闪一下）。
                 self.full_image = None;
@@ -394,15 +403,18 @@ impl AppState {
     fn load_full_image(&mut self, original_idx: usize) {
         if let Some(path) = self.image_paths.get(original_idx).cloned() {
             if let Some(tx) = &self.bg_tx {
-                let _ = tx.send(BgRequest::Decode(original_idx, path));
+                let _ = tx.send(BgRequest::Decode(original_idx, path, self.generation));
             }
         }
     }
 
     /// 后台解码完成后由 bg_worker 调用：回填全图，但只采用“最新一次请求”的结果，
     /// 丢弃快速翻页时迟到的旧结果，避免画面跳回上一张。
-    fn on_full_image_ready(&mut self, res: FullResult) {
-        if Some(res.original_idx) != self.current_original_idx {
+    fn on_full_image_ready(&mut self, res: FullResult, generation: u64) {
+        // 只比索引不够：A/B 两个文件夹的同号图会串图，必须同时比代际。
+        if generation != self.generation
+            || Some(res.original_idx) != self.current_original_idx
+        {
             return;
         }
         match res.result {
@@ -426,7 +438,9 @@ impl AppState {
     }
 
     fn ensure_thumbnail(&mut self, original_idx: usize) {
-        if !self.thumb_brushes.contains_key(&original_idx) {
+        if !self.thumb_brushes.contains_key(&original_idx)
+            && !self.thumb_cache.is_known(original_idx)
+        {
             if let Some(path) = self.image_paths.get(original_idx).cloned() {
                 self.thumb_cache.request(original_idx, path);
             }
@@ -1189,7 +1203,7 @@ fn bg_worker() -> impl View<AppState, (), ViewCtx, Element = NoElement> + use<> 
                     eprintln!("DBG[worker] got request: {req:?}");
                     let proxy = proxy.clone();
                     match req {
-                        BgRequest::PickFolder => {
+                        BgRequest::PickFolder(generation) => {
                             // 在独立线程里打开模态对话框：Windows 上 rfd 的 IFileDialog 可在
                             // 非 UI 线程使用（该线程自行初始化 COM STA）。主线程事件循环
                             // 不再被模态消息泵阻塞，消息回传保持畅通。
@@ -1202,7 +1216,7 @@ fn bg_worker() -> impl View<AppState, (), ViewCtx, Element = NoElement> + use<> 
                                             "DBG[worker] scan done ({} images), sending ScanDone",
                                             scan.image_paths.len()
                                         );
-                                        if let Err(e) = proxy.message(BgResponse::ScanDone(scan)) {
+                                        if let Err(e) = proxy.message(BgResponse::ScanDone(scan, generation)) {
                                             eprintln!(
                                                 "DBG[worker] proxy.message(ScanDone) FAILED: {e:?}"
                                             );
@@ -1214,30 +1228,31 @@ fn bg_worker() -> impl View<AppState, (), ViewCtx, Element = NoElement> + use<> 
                                 }
                             });
                         }
-                        BgRequest::Scan(dir) => {
+                        BgRequest::Scan(dir, generation) => {
                             std::thread::spawn(move || {
                                 let scan = scan_directory(&dir);
                                 eprintln!(
                                     "DBG[worker] scan done ({} images), sending ScanDone",
                                     scan.image_paths.len()
                                 );
-                                if let Err(e) = proxy.message(BgResponse::ScanDone(scan)) {
+                                if let Err(e) = proxy.message(BgResponse::ScanDone(scan, generation)) {
                                     eprintln!("DBG[worker] proxy.message(ScanDone) FAILED: {e:?}");
                                 }
                             });
                         }
-                        BgRequest::Decode(original_idx, path) => {
+                        BgRequest::Decode(original_idx, path, generation) => {
                             std::thread::spawn(move || {
-                                let result =
-                                    decode_rgba8(&path).ok().map(|(w, h, rgba)| (rgba, w, h));
+                                let result = decode_rgba8_scaled(&path, FULL_MAX_DIM)
+                                    .ok()
+                                    .map(|(w, h, rgba)| (rgba, w, h));
                                 eprintln!(
                                     "DBG[worker] decode done idx={original_idx} ok={}",
                                     result.is_some()
                                 );
-                                if let Err(e) = proxy.message(BgResponse::DecodeDone(FullResult {
-                                    original_idx,
-                                    result,
-                                })) {
+                                if let Err(e) = proxy.message(BgResponse::DecodeDone(
+                                    FullResult { original_idx, result },
+                                    generation,
+                                )) {
                                     eprintln!(
                                         "DBG[worker] proxy.message(DecodeDone) FAILED: {e:?}"
                                     );
@@ -1262,7 +1277,7 @@ fn bg_worker() -> impl View<AppState, (), ViewCtx, Element = NoElement> + use<> 
             if let Some(dir) = state.boot_scan.take() {
                 eprintln!("DBG[worker] auto-scan request: {}", dir.display());
                 state.scanning = true;
-                if tx.send(BgRequest::Scan(dir)).is_err() {
+                if tx.send(BgRequest::Scan(dir, state.generation)).is_err() {
                     eprintln!("DBG[worker] auto-scan send FAILED (channel closed)");
                 }
             }
@@ -1276,10 +1291,13 @@ fn bg_worker() -> impl View<AppState, (), ViewCtx, Element = NoElement> + use<> 
                         guard.recv()
                     };
                     match idx {
-                        Ok(idx) => {
+                        Ok(ThumbEvent::Ready(idx)) => {
                             if bridge_tx.send(BgRequest::ThumbReady(idx)).is_err() {
                                 break;
                             }
+                        }
+                        Ok(ThumbEvent::Failed(_idx)) => {
+                            // core 已把坏图放进负缓存：不再重复解码，UI 保留占位。
                         }
                         Err(_) => break,
                     }
@@ -1287,8 +1305,8 @@ fn bg_worker() -> impl View<AppState, (), ViewCtx, Element = NoElement> + use<> 
             });
         },
         |state: &mut AppState, msg: BgResponse| match msg {
-            BgResponse::ScanDone(scan) => state.on_scan_done(scan),
-            BgResponse::DecodeDone(res) => state.on_full_image_ready(res),
+            BgResponse::ScanDone(scan, generation) => state.on_scan_done(scan, generation),
+            BgResponse::DecodeDone(res, generation) => state.on_full_image_ready(res, generation),
             BgResponse::ThumbReady(idx) => state.on_thumbnail_ready(idx),
             // 用户取消了文件夹选择：退出加载态，恢复原界面。
             BgResponse::PickCancelled => state.scanning = false,

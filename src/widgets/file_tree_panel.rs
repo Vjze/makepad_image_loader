@@ -35,7 +35,6 @@ pub struct FileTreePanel {
 
 impl Widget for FileTreePanel {
     fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
-        crate::dbg("FILETREE draw_walk called");
         while let Some(step) = self.view.draw_walk(cx, scope, walk).step() {
             if let Some(mut file_tree) = step.as_local_file_tree().borrow_mut() {
                 file_tree.set_folder_is_open(cx, live_id!(root), true, Animate::No);

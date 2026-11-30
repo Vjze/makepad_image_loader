@@ -11,6 +11,16 @@ edition = "2024"
 makepad-widgets = { git = "https://github.com/makepad/makepad.git", branch = "release" }
 image_loader_core = { path = "core" }
 rfd = "0.17.2"
-jwalk = "0.9"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "chrono"] }
+
+# Rune 把以下依赖 patch 到了自身仓库的 vendor 目录（见 rune/Cargo.toml 的
+# [patch.crates-io]）。Cargo 不会继承依赖方的 patch，必须在本工作区根节点重复声明，
+# 且 rev 与 rune_app 的 rune 依赖保持一致。
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "2d72abcde22a54ae4d9d8db11cbac5121be51c05" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "2d72abcde22a54ae4d9d8db11cbac5121be51c05" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "2d72abcde22a54ae4d9d8db11cbac5121be51c05" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "2d72abcde22a54ae4d9d8db11cbac5121be51c05" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "2d72abcde22a54ae4d9d8db11cbac5121be51c05" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "2d72abcde22a54ae4d9d8db11cbac5121be51c05" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "2d72abcde22a54ae4d9d8db11cbac5121be51c05" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "2d72abcde22a54ae4d9d8db11cbac5121be51c05" }

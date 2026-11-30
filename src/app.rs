@@ -1,13 +1,9 @@
 use makepad_widgets::*;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use crate::actions::OpenImage;
 use crate::scan_worker::{ScanMsg, ScanWorker};
 use crate::state::State;
-
-static DBG_DRAW_COUNT: AtomicUsize = AtomicUsize::new(0);
-static DBG_TIMER_ID: AtomicU64 = AtomicU64::new(0);
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -310,6 +306,7 @@ impl App {
         self.state.thumb_textures.clear();
         self.state.thumb_order.clear();
         self.state.thumb_in_flight.clear();
+        self.state.failed_image_idxs.clear();
         self.state.file_tree_data = None;
         self.state.current_image_idx = None;
         // 递增代际，使旧文件夹遗留的后台解码结果与旧扫描消息都被丢弃。
@@ -414,21 +411,28 @@ impl App {
         let bar = self.ui.view(cx, ids!(scan_bar));
         bar.set_visible(cx, visible);
     }
-    pub fn filter_image_paths(&mut self, cx: &mut Cx, query: &str) {
+    pub fn filter_image_paths(&mut self, _cx: &mut Cx, query: &str) {
         self.state.filtered_image_idxs.clear();
+        let needle = query.to_lowercase();
         for (image_idx, image_path) in self.state.image_paths.iter().enumerate() {
-            if image_path.to_str().unwrap().contains(query) {
+            // 非 UTF-8 路径不能 panic；大小写折叠也更符合搜索直觉。
+            if image_path
+                .to_string_lossy()
+                .to_lowercase()
+                .contains(&needle)
+            {
                 self.state.filtered_image_idxs.push(image_idx);
             }
         }
-        if self.state.filtered_image_idxs.is_empty() {
-            self.set_current_image(cx, None);
-        } else {
-            self.set_current_image(cx, Some(0));
-        }
+        // 只重建过滤索引，不在这里触发全图解码：扫描完成时通常用户根本没进幻灯片。
+        self.state.current_image_idx = None;
     }
     fn open_slideshow(&mut self, cx: &mut Cx) {
         self.state.in_slideshow = true;
+        // 从工具栏按钮进入幻灯片时才真正加载第一张，避免后台无谓解码。
+        if self.state.current_image_idx.is_none() && !self.state.filtered_image_idxs.is_empty() {
+            self.set_current_image(cx, Some(0));
+        }
         self.ui
             .page_flip(cx, ids!(page_flip))
             .set_active_page(cx, live_id!(slideshow));
@@ -461,9 +465,13 @@ impl App {
             zv.reset_zoom(cx);
         }
         let image = self.ui.image(cx, ids!(slideshow.image_view.image));
-        if let Some(image_idx) = self.state.current_image_idx {
-            let filtered_image_idx = self.state.filtered_image_idxs[image_idx];
-            let image_path = &self.state.image_paths[filtered_image_idx];
+        // 过滤结果可能在扫描/切换期间变化，用 get 链式取，避免越界 panic。
+        let target = self
+            .state
+            .current_image_idx
+            .and_then(|i| self.state.filtered_image_idxs.get(i).copied())
+            .and_then(|i| self.state.image_paths.get(i));
+        if let Some(image_path) = target {
             let _ = image.load_image_file_by_path_async(cx, image_path);
         } else {
             let _ = image.load_image_dep_by_path(cx, "");
@@ -537,9 +545,6 @@ impl AppMain for App {
                 KeyCode::ArrowRight if self.state.in_slideshow => self.navigate_right(cx),
                 _ => {}
             }
-        }
-        if matches!(event, Event::Draw(_)) && DBG_DRAW_COUNT.fetch_add(1, Ordering::Relaxed) == 0 {
-            DBG_TIMER_ID.store(cx.start_timeout(3.0).0, Ordering::Relaxed);
         }
         let mut scope = Scope::with_data(&mut self.state);
         self.ui.handle_event(cx, event, &mut scope);
