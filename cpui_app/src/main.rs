@@ -66,5 +66,10 @@ fn main() -> Result<(), cpui::Error> {
         .min_size(640, 420)
         .appearance(Appearance::Dark)
         .locale(Locale::zh_cn());
-    cpui::run(options, ImageApp { state: State::new() })
+    cpui::run(
+        options,
+        ImageApp {
+            state: State::new(),
+        },
+    )
 }

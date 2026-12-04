@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 
 use cpui::Waker;
 use image_loader_core::cache::{ThumbEvent, ThumbnailCache};
-use image_loader_core::scanner::{FileTreeData, ScanEvent, count_entries, scan_directory_streaming};
+use image_loader_core::scanner::{
+    FileTreeData, ScanEvent, count_entries, scan_directory_streaming,
+};
 use image_loader_core::thumbnail::{THUMB_MAX_BITMAPS, THUMB_MAX_IN_FLIGHT};
 
 /// 全图查看时的最长边上限，与其他前端保持一致。
@@ -26,8 +28,13 @@ pub enum ScanPhase {
 
 #[derive(Debug)]
 pub enum ScanMsg {
-    Started { generation: u64 },
-    Counted { generation: u64, total: usize },
+    Started {
+        generation: u64,
+    },
+    Counted {
+        generation: u64,
+        total: usize,
+    },
     Batch {
         generation: u64,
         visited: usize,
@@ -347,11 +354,9 @@ impl State {
                 && let Some(bitmap) = self.thumb_cache.get(idx)
             {
                 let rgba: Arc<[u8]> = bitmap.rgba.as_slice().into();
-                if let Some(bmp) = cpui::Bitmap::from_rgba(
-                    bitmap.width as u32,
-                    bitmap.height as u32,
-                    rgba,
-                ) {
+                if let Some(bmp) =
+                    cpui::Bitmap::from_rgba(bitmap.width as u32, bitmap.height as u32, rgba)
+                {
                     self.thumb_bitmaps.insert(idx, bmp);
                     changed = true;
                 }
@@ -413,7 +418,8 @@ impl State {
         self.full_loading = false;
         self.full_error = false;
         self.full_token = self.full_token.wrapping_add(1);
-        self.full_active_token.store(self.full_token, Ordering::SeqCst);
+        self.full_active_token
+            .store(self.full_token, Ordering::SeqCst);
         self.scan_msgs.lock().unwrap().clear();
         self.full_msgs.lock().unwrap().clear();
     }
@@ -432,15 +438,17 @@ impl State {
         self.status = "正在统计文件数…".into();
         let generation = self.generation;
         let msgs = self.scan_msgs.clone();
-        self.scan_msgs.lock().unwrap().push(ScanMsg::Started { generation });
+        self.scan_msgs
+            .lock()
+            .unwrap()
+            .push(ScanMsg::Started { generation });
         wake.wake();
 
         std::thread::spawn(move || {
             let total = count_entries(&path);
-            msgs.lock().unwrap().push(ScanMsg::Counted {
-                generation,
-                total,
-            });
+            msgs.lock()
+                .unwrap()
+                .push(ScanMsg::Counted { generation, total });
             wake.wake();
 
             const FLUSH_ENTRIES: usize = 64;
