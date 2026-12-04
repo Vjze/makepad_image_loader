@@ -96,7 +96,14 @@ pub struct State {
 
     // ---- 全图 ----
     pub full_msgs: Queue<FullMsg>,
-    pub full_bitmap: Option<cpui::Bitmap>,
+    /// 全图 RGBA8 像素，供 `App::paint` 做缩放平移绘制。
+    pub full_rgba: Option<(u32, u32, Arc<[u8]>)>,
+    /// 幻灯片缩放倍数（1.0 = contain 适配原始大小）。
+    pub zoom: f32,
+    /// 幻灯片平移偏移（逻辑像素）。
+    pub pan: (f32, f32),
+    /// 拖拽状态：(起点, 起始平移)。
+    pub dragging: Option<((f32, f32), (f32, f32))>,
     pub full_token: u64,
     pub full_active_token: Arc<AtomicU64>,
     pub full_loading: bool,
@@ -152,7 +159,10 @@ impl State {
             thumb_live: HashSet::new(),
             thumb_recent: VecDeque::new(),
             full_msgs: Arc::new(Mutex::new(Vec::new())),
-            full_bitmap: None,
+            full_rgba: None,
+            zoom: 1.0,
+            pan: (0.0, 0.0),
+            dragging: None,
             full_token: 0,
             full_active_token: Arc::new(AtomicU64::new(0)),
             full_loading: false,
@@ -239,10 +249,14 @@ impl State {
             return;
         };
         let Some(idx) = self.current_image_idx() else {
-            self.full_bitmap = None;
+            self.full_rgba = None;
             self.full_loading = false;
             return;
         };
+        // 换图时复位缩放/平移。
+        self.zoom = 1.0;
+        self.pan = (0.0, 0.0);
+        self.dragging = None;
         let path = self.image_paths[idx].clone();
         let generation = self.generation;
         let token = self.full_token.wrapping_add(1);
@@ -250,7 +264,7 @@ impl State {
         self.full_active_token.store(token, Ordering::SeqCst);
         self.full_loading = true;
         self.full_error = false;
-        self.full_bitmap = None;
+        self.full_rgba = None;
 
         let msgs = self.full_msgs.clone();
         std::thread::spawn(move || {
@@ -362,11 +376,11 @@ impl State {
             match result {
                 Ok((w, h, rgba)) => {
                     let rgba: Arc<[u8]> = rgba.into();
-                    self.full_bitmap = cpui::Bitmap::from_rgba(w, h, rgba);
-                    self.full_error = self.full_bitmap.is_none();
+                    self.full_rgba = Some((w, h, rgba));
+                    self.full_error = false;
                 }
                 Err(_) => {
-                    self.full_bitmap = None;
+                    self.full_rgba = None;
                     self.full_error = true;
                 }
             }
@@ -392,7 +406,10 @@ impl State {
         self.thumb_live.clear();
         self.thumb_recent.clear();
         self.thumb_cache.clear();
-        self.full_bitmap = None;
+        self.full_rgba = None;
+        self.zoom = 1.0;
+        self.pan = (0.0, 0.0);
+        self.dragging = None;
         self.full_loading = false;
         self.full_error = false;
         self.full_token = self.full_token.wrapping_add(1);

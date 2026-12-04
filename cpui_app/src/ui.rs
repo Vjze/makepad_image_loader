@@ -23,8 +23,8 @@ pub fn render(ui: &mut Ui<'_>, state: &mut State) {
 
 /// 缩略图卡片边长。
 const THUMB: f32 = 96.0;
-/// 网格列数（与 Makepad 版一致）。
-const COLS: usize = 4;
+/// 单张卡片最小宽度；列数按可用宽度动态计算，铺满右侧空间。
+const CARD_MIN_W: f32 = 112.0;
 /// 行高：缩略图 + 文件名 + 间距。
 const ROW_H: f32 = THUMB + 34.0;
 
@@ -168,10 +168,12 @@ fn draw_node(
 
 /// 缩略图网格：虚拟列表，只构建可见行。
 fn grid(ui: &mut Ui<'_>, state: &mut State) {
-    let cols = COLS.max(1);
-    let rows = state.num_images().div_ceil(cols);
     let w = ui.available_width();
     state.grid_w = w;
+    // 按可用宽度铺满，而不是写死列数；留出滚动条与内边距。
+    let cols = ((w - 8.0) / CARD_MIN_W).floor() as usize;
+    let cols = cols.clamp(1, 16);
+    let rows = state.num_images().div_ceil(cols);
 
     if rows == 0 {
         ui.column().fill().center().gap(8).children(|ui| {
@@ -183,7 +185,7 @@ fn grid(ui: &mut Ui<'_>, state: &mut State) {
 
     let mut clicked: Option<usize> = None;
     ui.list(rows).row_height(ROW_H).fill().show(|ui, row| {
-        ui.row().w_fill().gap(10).children(|ui| {
+        ui.row().w_fill().gap_x(12).gap_y(8).children(|ui| {
             for col in 0..cols {
                 let pos = row * cols + col;
                 if pos >= state.filtered.len() {
@@ -230,13 +232,12 @@ fn grid(ui: &mut Ui<'_>, state: &mut State) {
     }
 }
 
-/// 幻灯片：contain 适配 + 左右导航 + 左右方向键 / Esc。
+/// 幻灯片：contain 适配 + 滚轮缩放 + 拖拽平移 + 按钮复位。
 fn slideshow(ui: &mut Ui<'_>, state: &mut State) {
-    // 键盘快捷键（在 ui 中读取，由 App::ui 出口统一处理）
+    // 键盘导航 / 退出。
     if ui.key_pressed(Key::Escape) {
         state.slideshow = false;
     }
-    // cpui 的按键是 Left / Right
     if ui.key_pressed(Key::Left) {
         state.navigate(-1);
     }
@@ -244,51 +245,91 @@ fn slideshow(ui: &mut Ui<'_>, state: &mut State) {
         state.navigate(1);
     }
 
-    let (win_w, win_h) = ui.window_size();
-    // 预留工具栏 + 进度条的高度
-    let stage_w = win_w - 24.0;
-    let stage_h = (win_h - 96.0).max(120.0);
-
     ui.column().fill().children(|ui| {
         ui.row().w_fill().gap(8).children(|ui| {
+            if ui.button("‹").clicked() {
+                state.navigate(-1);
+            }
             ui.spacer();
             let label = match state.current {
                 Some(pos) => format_args!("第 {} / {} 张", pos + 1, state.filtered.len()),
                 None => format_args!("共 {} 张", state.filtered.len()),
             };
             ui.text(label).muted();
+            ui.text(format_args!("缩放 {:.0}%", state.zoom * 100.0)).muted();
             ui.spacer();
+            if ui.button("缩小").small().clicked() {
+                state.zoom = (state.zoom / 1.25).max(0.1);
+            }
+            if ui.button("复位").small().clicked() {
+                state.zoom = 1.0;
+                state.pan = (0.0, 0.0);
+            }
+            if ui.button("放大").small().clicked() {
+                state.zoom = (state.zoom * 1.25).min(20.0);
+            }
             if ui.button("退出").clicked() {
                 state.slideshow = false;
             }
         });
 
-        ui.row().w_fill().gap(8).children(|ui| {
-            let prev = ui.button("‹").large();
-            if prev.clicked() {
-                state.navigate(-1);
-            }
-            ui.spacer();
+        // 画布：由 App::paint(tag=1) 直接绘制 RGBA，支持缩放平移。
+        // 先声明交互区，读取本帧指针/滚轮/按键后再更新状态。
+        let canvas = ui.custom_area(1, cpui::Sizing::FILL, cpui::Sizing::FILL);
+        let canvas = if state.full_rgba.is_some() {
+            canvas.opaque()
+        } else {
+            canvas
+        };
+        let response = canvas.response();
+        let rect = response.rect();
 
-            if state.full_loading {
-                ui.spinner();
-            } else if state.full_error {
-                ui.text("图片加载失败").muted();
-            } else if let Some(bmp) = &state.full_bitmap {
-                let (iw, ih) = bmp.size();
-                let scale = (stage_w / iw as f32).min(stage_h / ih as f32);
-                let dw = iw as f32 * scale;
-                let dh = ih as f32 * scale;
-                ui.image(bmp).size(dw, dh);
-            } else {
-                ui.text("没有可显示的图片").muted();
-            }
+        let input = ui.input();
+        let pointer = input.pointer;
+        let scroll = input.scroll;
+        let down = input.down;
+        let pressed = input.pressed;
+        let released = input.released;
 
-            ui.spacer();
-            let next = ui.button("›").large();
-            if next.clicked() {
-                state.navigate(1);
+        let inside = pointer.is_some_and(|(x, y)| rect.contains(x, y));
+
+        // 滚轮缩放：以指针位置为锚点，保持光标下的图像点不动。
+        if scroll != 0.0 && inside && state.full_rgba.is_some() {
+            let old = state.zoom;
+            let factor = if scroll > 0.0 { 1.0 / 1.12 } else { 1.12 };
+            let new = (old * factor).clamp(0.1, 20.0);
+            if (new - old).abs() > 1e-4 {
+                let (px, py) = pointer.unwrap();
+                let cx = rect.x + rect.w * 0.5;
+                let cy = rect.y + rect.h * 0.5;
+                let k = new / old;
+                // pan 是相对舞台中心的偏移：锚点不动 => pan' = anchor - center - k*(anchor-center-pan)
+                state.pan.0 = (px - cx) - k * ((px - cx) - state.pan.0);
+                state.pan.1 = (py - cy) - k * ((py - cy) - state.pan.1);
+                state.zoom = new;
             }
-        });
+        }
+
+        // 拖拽平移。
+        if pressed && inside && state.full_rgba.is_some() {
+            state.dragging = Some((pointer.unwrap(), state.pan));
+        }
+        if down && let Some((start, pan_start)) = state.dragging
+            && let Some((x, y)) = pointer
+        {
+            state.pan = (pan_start.0 + (x - start.0), pan_start.1 + (y - start.1));
+        }
+        if released {
+            state.dragging = None;
+        }
+
+        // 覆盖提示文字（仅加载中/失败/空时）。
+        if state.full_loading {
+            ui.text("加载中…").muted();
+        } else if state.full_error {
+            ui.text("图片加载失败").muted();
+        } else if state.full_rgba.is_none() {
+            ui.text("没有可显示的图片").muted();
+        }
     });
 }

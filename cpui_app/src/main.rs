@@ -6,7 +6,7 @@
 mod state;
 mod ui;
 
-use cpui::{App, AppControl, Appearance, Locale, Options, Ui};
+use cpui::{App, AppControl, Appearance, Frame, Locale, Options, Rect, Ui};
 
 use state::State;
 
@@ -33,6 +33,30 @@ impl App for ImageApp {
             }
         }
         self.state.poll();
+    }
+
+    fn paint(&mut self, tag: u32, frame: &mut Frame<'_>, rect: Rect) {
+        // 幻灯片画布（tag = 1）：contain 适配 + 缩放 + 平移，直接绘制 RGBA8。
+        if tag != 1 {
+            return;
+        }
+        let Some((iw, ih, rgba)) = self.state.full_rgba.as_ref() else {
+            return;
+        };
+        let (iw, ih) = (*iw as f32, *ih as f32);
+        if iw <= 0.0 || ih <= 0.0 {
+            return;
+        }
+        // 基础 contain 缩放：整图完整放进舞台。
+        let fit = (rect.w / iw).min(rect.h / ih);
+        let scale = fit * self.state.zoom;
+        let draw_w = iw * scale;
+        let draw_h = ih * scale;
+        // 舞台中心 + 用户平移。
+        let x = rect.x + (rect.w - draw_w) * 0.5 + self.state.pan.0;
+        let y = rect.y + (rect.h - draw_h) * 0.5 + self.state.pan.1;
+        let dest = Rect::new(x, y, draw_w, draw_h);
+        frame.pixels_scaled(dest, iw as u32, ih as u32, rgba, rect);
     }
 }
 
