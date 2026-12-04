@@ -23,8 +23,12 @@ pub fn render(ui: &mut Ui<'_>, state: &mut State) {
 
 /// 缩略图卡片边长。
 const THUMB: f32 = 96.0;
-/// 单张卡片宽度（含 card 内边距）；列数按可用宽度动态计算。
+/// 卡片的目标宽度（含 card 内边距）；仅用于推算列数，实际宽度按可用宽度均分。
 const CARD_W: f32 = 176.0;
+/// 卡片之间的水平间距（与 row 的 gap_x 保持一致）。
+const CARD_GAP: f32 = 12.0;
+/// 卡片最小宽度：card padding(16×2) + 缩略图 + 一点余量，再窄图片就放不下了。
+const MIN_CARD_W: f32 = THUMB + 40.0;
 /// 行高：card 上下内边距(16×2) + 缩略图 + gap(12) + 文件名(18) + 行间距。
 const ROW_H: f32 = THUMB + 16.0 * 2.0 + 12.0 + 22.0 + 8.0;
 
@@ -170,9 +174,17 @@ fn draw_node(
 fn grid(ui: &mut Ui<'_>, state: &mut State) {
     let w = ui.available_width();
     state.grid_w = w;
-    // 按可用宽度铺满，而不是写死列数；留出滚动条与内边距。
-    let cols = ((w - 8.0) / CARD_W).floor() as usize;
+    // 与 cpui `Style::grid(column_min)` 的布局口径一致：
+    //   cols = floor((inner + gap) / (column_min + gap))
+    // 不能再像以前那样只减 8px——那既没算卡片间距，也没算右侧滚动条，
+    // 导致窗口一窄列数偏多，最右一整列被裁掉。
+    let inner = (w - CARD_GAP).max(MIN_CARD_W);
+    let cols = ((inner + CARD_GAP) / (CARD_W + CARD_GAP)).floor() as usize;
     let cols = cols.clamp(1, 12);
+    // 实际列宽按可用宽度均分，窗口变窄时卡片跟着缩，永远铺满但不溢出。
+    // 用上一帧的可用宽度即可，即时模式下一帧就会收敛。
+    let card_w = ((inner - CARD_GAP * (cols - 1) as f32) / cols as f32)
+        .max(MIN_CARD_W);
     let rows = state.num_images().div_ceil(cols);
 
     if rows == 0 {
@@ -185,7 +197,7 @@ fn grid(ui: &mut Ui<'_>, state: &mut State) {
 
     let mut clicked: Option<usize> = None;
     ui.list(rows).row_height(ROW_H).fill().show(|ui, row| {
-        ui.row().w_fill().gap_x(12).gap_y(8).children(|ui| {
+        ui.row().w_fill().gap_x(CARD_GAP).gap_y(8).children(|ui| {
             for col in 0..cols {
                 let pos = row * cols + col;
                 if pos >= state.filtered.len() {
@@ -203,7 +215,7 @@ fn grid(ui: &mut Ui<'_>, state: &mut State) {
                     .unwrap_or_default();
 
                 // 用 card 包裹：图片在上、文件名在下，两者在卡片内水平居中。
-                ui.card().w(CARD_W).gap(8).children(|ui| {
+                ui.card().w(card_w).gap(8).children(|ui| {
                     ui.column().w_fill().items_center().gap(8).children(|ui| {
                         ui.container(
                             cpui::Style::column().w(THUMB).h(THUMB).center(),
