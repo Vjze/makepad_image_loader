@@ -21,12 +21,17 @@ pub fn render(ui: &mut Ui<'_>, state: &mut State) {
     }
 }
 
+/// 左侧文件树宽度。
+const SIDEBAR_W: f32 = 220.0;
 /// 缩略图卡片边长。
 const THUMB: f32 = 96.0;
 /// 卡片的目标宽度（含 card 内边距）；仅用于推算列数，实际宽度按可用宽度均分。
-const CARD_W: f32 = 176.0;
+/// 取 168 而非 176：加上左右 padding 后，侧栏展开的窄主区仍能放下 3 列。
+const CARD_W: f32 = 168.0;
 /// 卡片之间的水平间距（与 row 的 gap_x 保持一致）。
 const CARD_GAP: f32 = 12.0;
+/// 网格左右内边距：让左右留白对称，而不是把余量全堆在右侧。
+const GRID_PAD: f32 = 12.0;
 /// 卡片最小宽度：card padding(16×2) + 缩略图 + 一点余量，再窄图片就放不下了。
 const MIN_CARD_W: f32 = THUMB + 40.0;
 /// 行高：card 上下内边距(16×2) + 缩略图 + gap(12) + 文件名(18) + 行间距。
@@ -34,55 +39,50 @@ const ROW_H: f32 = THUMB + 16.0 * 2.0 + 12.0 + 22.0 + 8.0;
 
 fn toolbar(ui: &mut Ui<'_>, state: &mut State) {
     let mut filter_changed = false;
-    ui.row()
-        .w_fill()
-        .px(12)
-        .py(8)
-        .gap(10)
-        .children(|ui| {
-            // 侧栏开关（仅当有文件树时可用）
-            let toggle = ui
-                .button("☰")
-                .small()
-                .tooltip("显示/隐藏文件列表")
-                .disabled(state.tree.is_none());
-            if toggle.clicked() {
-                state.sidebar_open = !state.sidebar_open;
-            }
+    ui.row().w_fill().px(12).py(8).gap(10).children(|ui| {
+        // 侧栏开关（仅当有文件树时可用）
+        let toggle = ui
+            .button("☰")
+            .small()
+            .tooltip("显示/隐藏文件列表")
+            .disabled(state.tree.is_none());
+        if toggle.clicked() {
+            state.sidebar_open = !state.sidebar_open;
+        }
 
-            if ui.button("打开文件夹").primary().clicked() {
-                ui.show_file_dialog("folder", FileDialog::open_folder());
-            }
-            if ui.button("关闭文件夹").clicked() {
-                state.reset();
-            }
+        if ui.button("打开文件夹").primary().clicked() {
+            ui.show_file_dialog("folder", FileDialog::open_folder());
+        }
+        if ui.button("关闭文件夹").clicked() {
+            state.reset();
+        }
 
-            let count = state.image_paths.len();
-            ui.text(format_args!("共: {count}张")).muted();
-            if state.filtered.len() != count {
-                ui.text(format_args!("显示 {} 张", state.filtered.len()))
-                    .muted();
-            }
-            // 过滤输入框：与 Makepad 版 filter_image_paths 行为一致。
-            filter_changed = ui
-                .text_input(&mut state.filter)
-                .placeholder("过滤文件名…")
-                .w(200)
-                .changed();
+        let count = state.image_paths.len();
+        ui.text(format_args!("共: {count}张")).muted();
+        if state.filtered.len() != count {
+            ui.text(format_args!("显示 {} 张", state.filtered.len()))
+                .muted();
+        }
+        // 过滤输入框：与 Makepad 版 filter_image_paths 行为一致。
+        filter_changed = ui
+            .text_input(&mut state.filter)
+            .placeholder("过滤文件名…")
+            .w(200)
+            .changed();
 
-            ui.spacer();
-            if state.slideshow {
-                if ui.button("退出幻灯片").clicked() {
-                    state.slideshow = false;
-                }
-            } else if ui.button("幻灯片模式").clicked() {
-                state.slideshow = true;
-                if state.current.is_none() && !state.filtered.is_empty() {
-                    state.current = Some(0);
-                }
-                state.start_full_load();
+        ui.spacer();
+        if state.slideshow {
+            if ui.button("退出幻灯片").clicked() {
+                state.slideshow = false;
             }
-        });
+        } else if ui.button("幻灯片模式").clicked() {
+            state.slideshow = true;
+            if state.current.is_none() && !state.filtered.is_empty() {
+                state.current = Some(0);
+            }
+            state.start_full_load();
+        }
+    });
 
     if filter_changed {
         state.apply_filter();
@@ -129,19 +129,24 @@ fn sidebar(ui: &mut Ui<'_>, state: &mut State) {
     let Some(tree) = state.tree.clone() else {
         return;
     };
-    ui.column().w(220).h_fill().px(10).py(8).children(|ui| {
-        ui.heading("文件列表");
-        ui.scroll().fill().children(|ui| {
-            let mut selected: Option<String> = None;
-            let mut picked: Option<usize> = None;
-            ui.tree(&mut selected).children(|tree_ui| {
-                draw_node(tree_ui, &tree.root, &mut picked);
+    ui.column()
+        .w(SIDEBAR_W)
+        .h_fill()
+        .px(10)
+        .py(8)
+        .children(|ui| {
+            ui.heading("文件列表");
+            ui.scroll().fill().children(|ui| {
+                let mut selected: Option<String> = None;
+                let mut picked: Option<usize> = None;
+                ui.tree(&mut selected).children(|tree_ui| {
+                    draw_node(tree_ui, &tree.root, &mut picked);
+                });
+                if let Some(idx) = picked {
+                    state.open_image_idx(idx);
+                }
             });
-            if let Some(idx) = picked {
-                state.open_image_idx(idx);
-            }
         });
-    });
 }
 
 fn draw_node(
@@ -172,19 +177,28 @@ fn draw_node(
 
 /// 缩略图网格：虚拟列表，只构建可见行。
 fn grid(ui: &mut Ui<'_>, state: &mut State) {
-    let w = ui.available_width();
+    // 不能用 available_width()：侧栏展开那一帧它返回的还是旧测量值（未扣侧栏），
+    // 会按过宽的列数布局导致右侧溢出。window_size() 是当前帧的确定值，
+    // 直接减去侧栏宽度即可得到主内容区的真实宽度。
+    let (window_w, _) = ui.window_size();
+    let sidebar_w = if state.sidebar_open && state.tree.is_some() {
+        SIDEBAR_W
+    } else {
+        0.0
+    };
+    let w = (window_w - sidebar_w).max(MIN_CARD_W);
     state.grid_w = w;
     // 与 cpui `Style::grid(column_min)` 的布局口径一致：
     //   cols = floor((inner + gap) / (column_min + gap))
     // 不能再像以前那样只减 8px——那既没算卡片间距，也没算右侧滚动条，
     // 导致窗口一窄列数偏多，最右一整列被裁掉。
-    let inner = (w - CARD_GAP).max(MIN_CARD_W);
+    // 先扣掉左右对称的 padding，剩下的才是卡片实际可占用的宽度。
+    let inner = (w - GRID_PAD * 2.0).max(MIN_CARD_W);
     let cols = ((inner + CARD_GAP) / (CARD_W + CARD_GAP)).floor() as usize;
     let cols = cols.clamp(1, 12);
     // 实际列宽按可用宽度均分，窗口变窄时卡片跟着缩，永远铺满但不溢出。
     // 用上一帧的可用宽度即可，即时模式下一帧就会收敛。
-    let card_w = ((inner - CARD_GAP * (cols - 1) as f32) / cols as f32)
-        .max(MIN_CARD_W);
+    let card_w = ((inner - CARD_GAP * (cols - 1) as f32) / cols as f32).max(MIN_CARD_W);
     let rows = state.num_images().div_ceil(cols);
 
     if rows == 0 {
@@ -197,43 +211,46 @@ fn grid(ui: &mut Ui<'_>, state: &mut State) {
 
     let mut clicked: Option<usize> = None;
     ui.list(rows).row_height(ROW_H).fill().show(|ui, row| {
-        ui.row().w_fill().gap_x(CARD_GAP).gap_y(8).children(|ui| {
-            for col in 0..cols {
-                let pos = row * cols + col;
-                if pos >= state.filtered.len() {
-                    break;
-                }
-                let idx = state.filtered[pos];
-                // 请求缩略图（幂等）
-                state.request_thumb(idx);
+        ui.row()
+            .w_fill()
+            .px(GRID_PAD)
+            .gap_x(CARD_GAP)
+            .gap_y(8)
+            .children(|ui| {
+                for col in 0..cols {
+                    let pos = row * cols + col;
+                    if pos >= state.filtered.len() {
+                        break;
+                    }
+                    let idx = state.filtered[pos];
+                    // 请求缩略图（幂等）
+                    state.request_thumb(idx);
 
-                let name = state
-                    .image_paths
-                    .get(idx)
-                    .and_then(|p| p.file_name())
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                    let name = state
+                        .image_paths
+                        .get(idx)
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
 
-                // 用 card 包裹：图片在上、文件名在下，两者在卡片内水平居中。
-                ui.card().w(card_w).gap(8).children(|ui| {
-                    ui.column().w_fill().items_center().gap(8).children(|ui| {
-                        ui.container(
-                            cpui::Style::column().w(THUMB).h(THUMB).center(),
-                        )
-                        .children(|ui| {
-                            if let Some(bmp) = state.thumb_bitmaps.get(&idx).cloned() {
-                                if ui.image(&bmp).size(THUMB, THUMB).clicked() {
-                                    clicked = Some(pos);
-                                }
-                            } else {
-                                ui.spinner();
-                            }
+                    // 用 card 包裹：图片在上、文件名在下，两者在卡片内水平居中。
+                    ui.card().w(card_w).gap(8).children(|ui| {
+                        ui.column().w_fill().items_center().gap(8).children(|ui| {
+                            ui.container(cpui::Style::column().w(THUMB).h(THUMB).center())
+                                .children(|ui| {
+                                    if let Some(bmp) = state.thumb_bitmaps.get(&idx).cloned() {
+                                        if ui.image(&bmp).size(THUMB, THUMB).clicked() {
+                                            clicked = Some(pos);
+                                        }
+                                    } else {
+                                        ui.spinner();
+                                    }
+                                });
+                            ui.text(name).text_sm();
                         });
-                        ui.text(name).text_sm();
                     });
-                });
-            }
-        });
+                }
+            });
     });
     if let Some(pos) = clicked {
         state.open_at(pos);
@@ -264,7 +281,8 @@ fn slideshow(ui: &mut Ui<'_>, state: &mut State) {
                 None => format_args!("共 {} 张", state.filtered.len()),
             };
             ui.text(label).muted();
-            ui.text(format_args!("缩放 {:.0}%", state.zoom * 100.0)).muted();
+            ui.text(format_args!("缩放 {:.0}%", state.zoom * 100.0))
+                .muted();
             ui.spacer();
             if ui.button("缩小").small().clicked() {
                 state.zoom = (state.zoom / 1.25).max(0.1);
@@ -319,7 +337,8 @@ fn slideshow(ui: &mut Ui<'_>, state: &mut State) {
         if pressed && inside && state.full_rgba.is_some() {
             state.dragging = Some((pointer.unwrap(), state.pan));
         }
-        if down && let Some((start, pan_start)) = state.dragging
+        if down
+            && let Some((start, pan_start)) = state.dragging
             && let Some((x, y)) = pointer
         {
             state.pan = (pan_start.0 + (x - start.0), pan_start.1 + (y - start.1));
