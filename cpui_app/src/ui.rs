@@ -23,10 +23,10 @@ pub fn render(ui: &mut Ui<'_>, state: &mut State) {
 
 /// 缩略图卡片边长。
 const THUMB: f32 = 96.0;
-/// 单张卡片最小宽度；列数按可用宽度动态计算，铺满右侧空间。
-const CARD_MIN_W: f32 = 112.0;
-/// 行高：缩略图 + 文件名 + 间距。
-const ROW_H: f32 = THUMB + 34.0;
+/// 单张卡片宽度（含 card 内边距）；列数按可用宽度动态计算。
+const CARD_W: f32 = 176.0;
+/// 行高：card 上下内边距(16×2) + 缩略图 + gap(12) + 文件名(18) + 行间距。
+const ROW_H: f32 = THUMB + 16.0 * 2.0 + 12.0 + 22.0 + 8.0;
 
 fn toolbar(ui: &mut Ui<'_>, state: &mut State) {
     let mut filter_changed = false;
@@ -171,8 +171,8 @@ fn grid(ui: &mut Ui<'_>, state: &mut State) {
     let w = ui.available_width();
     state.grid_w = w;
     // 按可用宽度铺满，而不是写死列数；留出滚动条与内边距。
-    let cols = ((w - 8.0) / CARD_MIN_W).floor() as usize;
-    let cols = cols.clamp(1, 16);
+    let cols = ((w - 8.0) / CARD_W).floor() as usize;
+    let cols = cols.clamp(1, 12);
     let rows = state.num_images().div_ceil(cols);
 
     if rows == 0 {
@@ -202,26 +202,20 @@ fn grid(ui: &mut Ui<'_>, state: &mut State) {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
 
-                // 每张卡片是一列：图片在上，文件名在下。
-                ui.column().gap(4).children(|ui| {
-                    if let Some(bmp) = state.thumb_bitmaps.get(&idx).cloned() {
-                        if ui.image(&bmp).size(THUMB, THUMB).clicked() {
-                            clicked = Some(pos);
-                        }
-                    } else {
-                        let t = ui.theme();
-                        ui.container(
-                            cpui::Style::column()
-                                .w(THUMB)
-                                .h(THUMB)
-                                .bg(t.surface)
-                                .rounded(t.radius)
-                                .center(),
-                        )
-                        .children(|ui| {
+                // 用 card 包裹：图片在上、文件名在下，整体作为一张卡片。
+                ui.card().w(CARD_W).gap(8).children(|ui| {
+                    ui.container(
+                        cpui::Style::column().w(THUMB).h(THUMB).center(),
+                    )
+                    .children(|ui| {
+                        if let Some(bmp) = state.thumb_bitmaps.get(&idx).cloned() {
+                            if ui.image(&bmp).size(THUMB, THUMB).clicked() {
+                                clicked = Some(pos);
+                            }
+                        } else {
                             ui.spinner();
-                        });
-                    }
+                        }
+                    });
                     ui.text(name).text_sm().w(THUMB);
                 });
             }
