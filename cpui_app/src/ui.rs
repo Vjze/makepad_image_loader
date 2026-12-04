@@ -274,14 +274,11 @@ fn slideshow(ui: &mut Ui<'_>, state: &mut State) {
         });
 
         // 画布：由 App::paint(tag=1) 直接绘制 RGBA，支持缩放平移。
-        // 先声明交互区，读取本帧指针/滚轮/按键后再更新状态。
-        let canvas = ui.custom_area(1, cpui::Sizing::FILL, cpui::Sizing::FILL);
-        let canvas = if state.full_rgba.is_some() {
-            canvas.opaque()
-        } else {
-            canvas
-        };
-        let response = canvas.response();
+        // 注意：不要标 opaque()——paint 只画图片覆盖的矩形，图片之外的区域
+        // 必须让框架照常填背景，否则缩放/平移后旧位置会残留上一帧像素而变糊。
+        let response = ui
+            .custom_area(1, cpui::Sizing::FILL, cpui::Sizing::FILL)
+            .response();
         let rect = response.rect();
 
         let input = ui.input();
