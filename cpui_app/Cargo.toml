@@ -1,0 +1,8 @@
+[package]
+name = "cpui_app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cpui = { path = "D:/rust/cpui/crates/cpui" }
+image_loader_core = { path = "../core" }
