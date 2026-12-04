@@ -202,21 +202,23 @@ fn grid(ui: &mut Ui<'_>, state: &mut State) {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
 
-                // 用 card 包裹：图片在上、文件名在下，整体作为一张卡片。
+                // 用 card 包裹：图片在上、文件名在下，两者在卡片内水平居中。
                 ui.card().w(CARD_W).gap(8).children(|ui| {
-                    ui.container(
-                        cpui::Style::column().w(THUMB).h(THUMB).center(),
-                    )
-                    .children(|ui| {
-                        if let Some(bmp) = state.thumb_bitmaps.get(&idx).cloned() {
-                            if ui.image(&bmp).size(THUMB, THUMB).clicked() {
-                                clicked = Some(pos);
+                    ui.column().w_fill().items_center().gap(8).children(|ui| {
+                        ui.container(
+                            cpui::Style::column().w(THUMB).h(THUMB).center(),
+                        )
+                        .children(|ui| {
+                            if let Some(bmp) = state.thumb_bitmaps.get(&idx).cloned() {
+                                if ui.image(&bmp).size(THUMB, THUMB).clicked() {
+                                    clicked = Some(pos);
+                                }
+                            } else {
+                                ui.spinner();
                             }
-                        } else {
-                            ui.spinner();
-                        }
+                        });
+                        ui.text(name).text_sm();
                     });
-                    ui.text(name).text_sm().w(THUMB);
                 });
             }
         });
