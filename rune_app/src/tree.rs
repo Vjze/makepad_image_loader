@@ -28,12 +28,7 @@ pub fn rebuild(s: &mut State) {
     walk(&root, 0, &expanded, &mut s.tree_rows);
 }
 
-fn walk(
-    node: &FileTreeNode,
-    depth: usize,
-    expanded: &HashSet<String>,
-    out: &mut Vec<TreeRow>,
-) {
+fn walk(node: &FileTreeNode, depth: usize, expanded: &HashSet<String>, out: &mut Vec<TreeRow>) {
     let is_dir = node.image_idx.is_none();
     let open = is_dir && expanded.contains(&node.path);
     out.push(TreeRow {

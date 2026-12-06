@@ -4,3 +4,10 @@
 *.png
 *.txt
 /.workbuddy
+/examples
+/gooey_min
+/wgpu_min
+/skills
+/dist
+/docs
+/packaging

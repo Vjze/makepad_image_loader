@@ -8,19 +8,24 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-makepad-widgets = { git = "https://github.com/makepad/makepad.git", branch = "release" }
+makepad-widgets = { git = "https://github.com/makepad/makepad.git", branch = "main" }
 image_loader_core = { path = "core" }
 rfd = "0.17.2"
+
+[dev-dependencies]
+# 仅 examples/async_demo.rs 用：验证「tokio 后台 + SignalToUI 唤醒」的写法。
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 
 # Rune 把以下依赖 patch 到了自身仓库的 vendor 目录（见 rune/Cargo.toml 的
 # [patch.crates-io]）。Cargo 不会继承依赖方的 patch，必须在本工作区根节点重复声明，
 # 且 rev 与 rune_app 的 rune 依赖保持一致。
 [patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "2d72abcde22a54ae4d9d8db11cbac5121be51c05" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "2d72abcde22a54ae4d9d8db11cbac5121be51c05" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "2d72abcde22a54ae4d9d8db11cbac5121be51c05" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "2d72abcde22a54ae4d9d8db11cbac5121be51c05" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "2d72abcde22a54ae4d9d8db11cbac5121be51c05" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "2d72abcde22a54ae4d9d8db11cbac5121be51c05" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "2d72abcde22a54ae4d9d8db11cbac5121be51c05" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "2d72abcde22a54ae4d9d8db11cbac5121be51c05" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "f234a9ad4f312bc536d1a8b4e0304bd4ca768c92" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "f234a9ad4f312bc536d1a8b4e0304bd4ca768c92" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "f234a9ad4f312bc536d1a8b4e0304bd4ca768c92" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "f234a9ad4f312bc536d1a8b4e0304bd4ca768c92" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "f234a9ad4f312bc536d1a8b4e0304bd4ca768c92" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "f234a9ad4f312bc536d1a8b4e0304bd4ca768c92" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "f234a9ad4f312bc536d1a8b4e0304bd4ca768c92" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "f234a9ad4f312bc536d1a8b4e0304bd4ca768c92" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "f234a9ad4f312bc536d1a8b4e0304bd4ca768c92" }

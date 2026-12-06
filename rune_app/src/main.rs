@@ -85,6 +85,10 @@ pub struct State {
 
     pub sidebar_open: bool,
     pub slideshow: bool,
+    /// 网格当前可见首行。幻灯片期间 grid-viewport 不渲染会丢滚动位置，
+    /// 这里保存首行，退出时用 `Tx::scroll_to_instant` 恢复。
+    pub grid_scroll_row: usize,
+    pub grid_restore_pending: bool,
     /// 当前图片在 `filtered` 中的位置；`None` 表示从文件树直接打开（不在过滤结果里）。
     pub current: Option<usize>,
     pub direct_idx: Option<usize>,
@@ -131,6 +135,8 @@ fn init() -> State {
         grid_w: 1000.0,
         sidebar_open: false,
         slideshow: false,
+        grid_scroll_row: 0,
+        grid_restore_pending: false,
         current: None,
         direct_idx: None,
         zoom: 1.0,
@@ -164,6 +170,14 @@ fn setup(s: &mut State, wake: Waker) {
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     s.clock = t;
     let mut changed = false;
+
+    // 退出幻灯片后恢复网格滚动位置：grid-viewport 的 retained 滚动状态在幻灯片
+    // 期间不渲染而丢失，用进入前记录的首行换算成像素偏移写回。
+    if s.grid_restore_pending {
+        tx.scroll_to_instant("grid-viewport", 0.0, s.grid_scroll_row as f32 * 312.0);
+        s.grid_restore_pending = false;
+        changed = true;
+    }
 
     changed |= scan::drain(s);
 

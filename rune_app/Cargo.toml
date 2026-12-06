@@ -4,5 +4,5 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "0aa38951cfc8f9fff978cfc6012201719d9672d2", features = ["native-file-dialog"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "f234a9ad4f312bc536d1a8b4e0304bd4ca768c92", features = ["native-file-dialog"] }
 image_loader_core = { path = "../core" }

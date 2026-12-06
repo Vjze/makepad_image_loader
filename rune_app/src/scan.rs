@@ -22,8 +22,13 @@ const FLUSH_INTERVAL: Duration = Duration::from_millis(40);
 
 #[derive(Debug)]
 pub enum ScanMsg {
-    Started { generation: u64 },
-    Counted { generation: u64, total: usize },
+    Started {
+        generation: u64,
+    },
+    Counted {
+        generation: u64,
+        total: usize,
+    },
     Batch {
         generation: u64,
         visited: usize,
@@ -106,19 +111,11 @@ pub fn start(s: &mut State, path: PathBuf) {
 }
 
 fn run(path: PathBuf, generation: u64, queue: Arc<Mutex<Vec<ScanMsg>>>, wake: Waker) {
-    push(
-        &queue,
-        &wake,
-        ScanMsg::Started { generation },
-    );
+    push(&queue, &wake, ScanMsg::Started { generation });
 
     // 阶段一：只列目录统计总数，作为进度条分母。
     let total = count_entries(&path);
-    push(
-        &queue,
-        &wake,
-        ScanMsg::Counted { generation, total },
-    );
+    push(&queue, &wake, ScanMsg::Counted { generation, total });
 
     // 阶段二：流式扫描，边发现边把图片推给 UI。
     let mut visited = 0usize;
@@ -129,7 +126,10 @@ fn run(path: PathBuf, generation: u64, queue: Arc<Mutex<Vec<ScanMsg>>>, wake: Wa
 
     let root = scan_directory_streaming(&path, &mut |event| {
         match event {
-            ScanEvent::Progress { visited: v, current: name } => {
+            ScanEvent::Progress {
+                visited: v,
+                current: name,
+            } => {
                 visited = v;
                 current = name;
             }
@@ -228,7 +228,11 @@ pub fn apply(s: &mut State, msg: ScanMsg) -> bool {
             s.status = format!("已发现: {}张", s.image_paths.len());
             true
         }
-        ScanMsg::Done { visited, tree: data, .. } => {
+        ScanMsg::Done {
+            visited,
+            tree: data,
+            ..
+        } => {
             s.scan_visited = visited;
             s.scan_active = false;
             s.scan_phase = ScanPhase::Idle;
@@ -276,10 +280,7 @@ mod tests {
                 generation: 0,
                 visited: 5,
                 current: "b.png".into(),
-                found: vec![
-                    (0, PathBuf::from("a.png")),
-                    (1, PathBuf::from("b.png")),
-                ],
+                found: vec![(0, PathBuf::from("a.png")), (1, PathBuf::from("b.png")),],
             }
         ));
         assert_eq!(s.image_paths.len(), 2);

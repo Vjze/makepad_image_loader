@@ -4,10 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-ely-core = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", package = "ely-core", features = ["platform"] }
-ely-media = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", package = "ely-media" }
-gpui = { package = "gpui-pre", version = "=0.3.10" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.10" } # 保留声明，但不需要手动写 features = [...] 了
+ely-gpui-component = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components" }
+gpui = { package = "gpui-pre", version = "=0.3.15" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["font-kit", "wayland", "x11"] }
 image_loader_core = { path = "../core" }
 rfd = "0.17.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "pnm"] }

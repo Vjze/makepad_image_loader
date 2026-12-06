@@ -38,6 +38,7 @@ pub fn open_slideshow(s: &mut State) {
 
 pub fn close_slideshow(s: &mut State) {
     s.slideshow = false;
+    s.grid_restore_pending = true;
 }
 
 /// 缩略图卡片 / 文件树点击：`target_idx` 是原始图片索引（image_paths 下标）。
@@ -47,7 +48,11 @@ pub fn open_image(s: &mut State, target_idx: usize) {
     }
     let pos = s.filtered.iter().position(|&i| i == target_idx);
     s.current = pos;
-    s.direct_idx = if pos.is_none() { Some(target_idx) } else { None };
+    s.direct_idx = if pos.is_none() {
+        Some(target_idx)
+    } else {
+        None
+    };
     s.slideshow = true;
     reset_zoom(s);
     load_current(s);

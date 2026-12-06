@@ -15,33 +15,47 @@ const full_key = "gooey-full://current";
 /// 自定义资源限制：图集放大到 4096²（上限），让 96px 缩略图能容纳上千个，
 /// 避免滚动时几何打包图集被占满而 panic。
 /// .large 的 2048² 只能放约 400 个缩略图，3000 张图滚动时会爆。
+/// 资源限制：基线用 .standard，按需放大图集尺寸与条目数。
+/// 注意 upload_bytes_frame_max 不能压到 1MB：AtlasUploads.reserveLocked 要求
+/// 单个图集条目必须能塞进整个 staging pool，否则直接 panic。全图最长边
+/// FULL_MAX_DIM=2046，加 2px 边框后 2048²×4 = 16MB，所以这里必须留 16MB。
 const limits: gooey.ResourceLimits = .{
-    .paint = gooey.ResourceLimits.large.paint,
-    .window = gooey.ResourceLimits.large.window,
-    .frame = gooey.ResourceLimits.large.frame,
+    .paint = gooey.ResourceLimits.standard.paint,
+    .window = gooey.ResourceLimits.standard.window,
+    .frame = gooey.ResourceLimits.standard.frame,
     .atlas = .{
-        .upload_bytes_frame_max = gooey.ResourceLimits.large.atlas.upload_bytes_frame_max,
-        .text_size = gooey.ResourceLimits.large.atlas.text_size,
-        .svg_size = gooey.ResourceLimits.large.atlas.svg_size,
+        .upload_bytes_frame_max = 16 * 1024 * 1024,
+        .text_size = gooey.ResourceLimits.standard.atlas.text_size,
+        .svg_size = gooey.ResourceLimits.standard.atlas.svg_size,
         .image_size = 4096,
-        .svg_icon_size_max = gooey.ResourceLimits.large.atlas.svg_icon_size_max,
-        .svg_path_bytes_max = gooey.ResourceLimits.large.atlas.svg_path_bytes_max,
-        .svg_path_vertex_count_max = gooey.ResourceLimits.large.atlas.svg_path_vertex_count_max,
-        .image_request_count_max = gooey.ResourceLimits.large.atlas.image_request_count_max,
-        .image_decode_bytes_max = gooey.ResourceLimits.large.atlas.image_decode_bytes_max,
-        .svg_entry_count_max = gooey.ResourceLimits.large.atlas.svg_entry_count_max,
-        .svg_rasterization_count_frame_max = gooey.ResourceLimits.large.atlas.svg_rasterization_count_frame_max,
+        .svg_icon_size_max = gooey.ResourceLimits.standard.atlas.svg_icon_size_max,
+        .svg_path_bytes_max = gooey.ResourceLimits.standard.atlas.svg_path_bytes_max,
+        .svg_path_vertex_count_max = gooey.ResourceLimits.standard.atlas.svg_path_vertex_count_max,
+        .image_request_count_max = 256,
+        .image_decode_bytes_max = 24 * 1024 * 1024,
+        .svg_entry_count_max = gooey.ResourceLimits.standard.atlas.svg_entry_count_max,
+        .svg_rasterization_count_frame_max = gooey.ResourceLimits.standard.atlas.svg_rasterization_count_frame_max,
         .image_entry_count_max = 4096,
-        .image_path_bytes_max = gooey.ResourceLimits.large.atlas.image_path_bytes_max,
+        .image_path_bytes_max = gooey.ResourceLimits.standard.atlas.image_path_bytes_max,
     },
-    .build = gooey.ResourceLimits.large.build,
-    .records = gooey.ResourceLimits.large.records,
-    .retained = gooey.ResourceLimits.large.retained,
-    .events = gooey.ResourceLimits.large.events,
-    .text = gooey.ResourceLimits.large.text,
-    .entities = gooey.ResourceLimits.large.entities,
-    .a11y = gooey.ResourceLimits.large.a11y,
-    .menu = gooey.ResourceLimits.large.menu,
+    .build = gooey.ResourceLimits.standard.build,
+    .records = gooey.ResourceLimits.standard.records,
+    // 退出幻灯片后缩略图回到顶部：Grid 在幻灯片期间不渲染，standard 的
+    // retained.sweep_delay_frames = 8 会在几十帧内回收 thumb-grid 的 ScrollState，
+    // 退出后 scroll 归零。槽位数不变，只把回收延迟拉长到 600 帧（约 10 秒），
+    // 足够覆盖任意长度的幻灯片停留，且不会增加常驻内存。
+    .retained = .{
+        .slot_count_64 = gooey.ResourceLimits.standard.retained.slot_count_64,
+        .slot_count_256 = gooey.ResourceLimits.standard.retained.slot_count_256,
+        .slot_count_1024 = gooey.ResourceLimits.standard.retained.slot_count_1024,
+        .slot_count_4096 = gooey.ResourceLimits.standard.retained.slot_count_4096,
+        .sweep_delay_frames = 600,
+    },
+    .events = gooey.ResourceLimits.standard.events,
+    .text = gooey.ResourceLimits.standard.text,
+    .entities = gooey.ResourceLimits.standard.entities,
+    .a11y = gooey.ResourceLimits.standard.a11y,
+    .menu = gooey.ResourceLimits.standard.menu,
 };
 
 pub const App = gooey.App(State, render, .{

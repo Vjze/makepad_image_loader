@@ -120,6 +120,15 @@ pub struct State {
     pub sidebar_open: bool,
     pub slideshow: bool,
     pub current: Option<usize>,
+    /// 缩略图网格当前可见的首行。cpui 的 scroll 状态每帧 retain（不声明即删除），
+    /// 幻灯片期间 grid 不渲染会丢滚动位置；这里保存首行，退出时 scroll_to_row 恢复。
+    pub grid_scroll_row: usize,
+    /// 退出幻灯片后需要恢复滚动位置。
+    pub grid_restore_pending: bool,
+    /// 恢复分两段：先滚到底让 offset 变大，再滚回目标行才能对齐到顶部。
+    /// cpui 的 scroll_to_row 在目标行处于视口下方时对齐底部、上方时对齐顶部；
+    /// 退出后 offset=0，直接滚目标会对齐底部，导致顶部偏上 N-1 行。
+    pub grid_restore_to_end: bool,
     pub grid_w: f32,
     pub status: String,
     pub waker: Arc<Mutex<Option<Waker>>>,
@@ -177,6 +186,9 @@ impl State {
             sidebar_open: false,
             slideshow: false,
             current: None,
+            grid_scroll_row: 0,
+            grid_restore_pending: false,
+            grid_restore_to_end: false,
             grid_w: 0.0,
             status: "选择文件夹以开始浏览图片".into(),
             waker,

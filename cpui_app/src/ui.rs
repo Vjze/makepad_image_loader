@@ -74,6 +74,8 @@ fn toolbar(ui: &mut Ui<'_>, state: &mut State) {
         if state.slideshow {
             if ui.button("退出幻灯片").clicked() {
                 state.slideshow = false;
+                state.grid_restore_pending = true;
+                state.grid_restore_to_end = true;
             }
         } else if ui.button("幻灯片模式").clicked() {
             state.slideshow = true;
@@ -210,7 +212,13 @@ fn grid(ui: &mut Ui<'_>, state: &mut State) {
     }
 
     let mut clicked: Option<usize> = None;
-    ui.list(rows).row_height(ROW_H).fill().show(|ui, row| {
+    // 捕获当前可见的首行，供退出幻灯片后恢复。恢复帧不能覆盖待恢复值。
+    let mut first_visible: Option<usize> = None;
+    let restoring = state.grid_restore_pending;
+    let list = ui.list(rows).row_height(ROW_H).fill().show(|ui, row| {
+        if first_visible.is_none() {
+            first_visible = Some(row);
+        }
         ui.row()
             .w_fill()
             .px(GRID_PAD)
@@ -252,6 +260,24 @@ fn grid(ui: &mut Ui<'_>, state: &mut State) {
                 }
             });
     });
+    if let Some(row) = first_visible
+        && !restoring
+    {
+        state.grid_scroll_row = row;
+    }
+    if restoring {
+        // scroll_to_row 的语义是"刚好露出该行"：目标在视口下方时对齐到底部，
+        // 在上方时才对齐到顶部。退出后 offset=0，直接滚目标行会对齐底部，
+        // 顶部就比记录值偏上 N-1 行。所以分两段：先把 offset 推到最后
+        // （此时目标行位于视口上方），下一帧再滚回目标即精确对齐顶部。
+        if state.grid_restore_to_end {
+            ui.scroll_to_row(&list, rows.saturating_sub(1));
+            state.grid_restore_to_end = false;
+        } else {
+            ui.scroll_to_row(&list, state.grid_scroll_row);
+            state.grid_restore_pending = false;
+        }
+    }
     if let Some(pos) = clicked {
         state.open_at(pos);
     }
@@ -262,6 +288,8 @@ fn slideshow(ui: &mut Ui<'_>, state: &mut State) {
     // 键盘导航 / 退出。
     if ui.key_pressed(Key::Escape) {
         state.slideshow = false;
+        state.grid_restore_pending = true;
+        state.grid_restore_to_end = true;
     }
     if ui.key_pressed(Key::Left) {
         state.navigate(-1);
@@ -296,6 +324,8 @@ fn slideshow(ui: &mut Ui<'_>, state: &mut State) {
             }
             if ui.button("退出").clicked() {
                 state.slideshow = false;
+                state.grid_restore_pending = true;
+                state.grid_restore_to_end = true;
             }
         });
 

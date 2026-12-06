@@ -337,6 +337,11 @@ fn grid(s: &State) -> El {
         // CPU 侧会长期堆着成百上千份缩略图，静止后只靠图集回收页面部分回落。
         .on_visible_rows(move |s: &mut State, visible: Range<usize>| {
             const ROW_PAD: usize = 2;
+            // 记录当前可见首行，供退出幻灯片后恢复滚动位置。恢复帧不下笔，
+            // 否则会把待恢复的行号覆盖成 viewport 尚未滚动前的 0。
+            if !s.grid_restore_pending {
+                s.grid_scroll_row = visible.start;
+            }
             let start = visible.start.saturating_sub(ROW_PAD);
             let end = visible.end.saturating_add(ROW_PAD);
             let mut keep = HashSet::new();

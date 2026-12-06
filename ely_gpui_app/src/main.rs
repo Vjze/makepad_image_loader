@@ -19,23 +19,29 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
-use ely_core::buttons::{Button, IconButton};
-use ely_core::layout::{ScrollArea, Sidebar};
-use ely_core::lists::VirtualList;
-use ely_core::motion::{ProgressBar, Spinner};
-use ely_core::primitives::{Icon, IconName};
-use ely_core::theme::{ActiveTheme, ControlSize, IconSize, Mode, Theme};
-use ely_media::ImageViewer;
+// ely 0.2.0 起把原先分散的 `ely-core` / `ely-media` 等 crate 合并成单一门面包
+// `ely-gpui-component`：它把 ely-core 的各子模块（buttons/layout/lists/motion/
+// primitives/theme/...）直接 re-export 到顶层，其余垂直 crate 以模块名挂在下面
+// （`ely_media` → `media`）。所以旧的 `ely_core::xxx` 全部变成
+// `ely_gpui_component::xxx`，`ely_media::ImageViewer` 变成
+// `ely_gpui_component::media::ImageViewer`。
+use ely_gpui_component::buttons::{Button, IconButton};
+use ely_gpui_component::layout::{ScrollArea, Sidebar};
+use ely_gpui_component::lists::VirtualList;
+use ely_gpui_component::media::ImageViewer;
+use ely_gpui_component::motion::{ProgressBar, Spinner};
+use ely_gpui_component::primitives::{Icon, IconName};
+use ely_gpui_component::theme::{ActiveTheme, ControlSize, IconSize, Mode, Theme};
 use image_loader_core::scanner::{
     FileTreeNode, ScanEvent, count_entries, scan_directory_streaming,
 };
 
+use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, Context, Corners, ElementId, Entity, Hsla, IntoElement, KeyBinding,
     ObjectFit, Render, RenderImage, SharedString, TitlebarOptions, Window, WindowBounds,
     WindowHandle, WindowOptions, actions, canvas, div, px, rgb, size,
 };
-use gpui::prelude::*;
 
 // 全局键盘动作：Esc 退出幻灯片，左右方向键切换图片。
 actions!(app, [Escape, ArrowLeft, ArrowRight]);
@@ -292,23 +298,47 @@ impl Render for RootView {
         // 事件泵读取时清除，即使某次 notify 丢失，事件泵也会持续触发重绘，
         // 卡片不会永远停在 Spinner。
         THUMB_DIRTY.store(false, Ordering::Release);
+
         // 用 Arc 包一层：VirtualList 的行闭包只需克隆 Arc，流式扫描时每 40ms
         // 重绘一次，避免反复深拷贝整份 image_paths / filtered_idxs。
         let state = Arc::new(self.model.read(cx).clone());
-        let colors = &cx.theme().colors;
+        let bg = cx.theme().colors.bg;
         let model = self.model.clone();
 
-        let content = if state.in_slideshow {
-            build_slideshow(&state, model.clone(), cx)
+        // grid 始终留在元素树里，幻灯片只是叠在上面的不透明覆盖层。
+        // 这样 VirtualList 的 ListState 从不被清除，退出后滚动位置天然保持
+        // （与 Makepad/Xilem 用 PageFlip 保留网格树的思路一致），不依赖任何
+        // 框架内部的滚动句柄 API。
+        let browser = build_browser(state.clone(), model.clone(), window, cx);
+        let content: AnyElement = if state.in_slideshow {
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(browser)
+                .child(
+                    // 覆盖层必须 occlude()：gpui 的命中测试是「从后往前收集所有
+                    // 命中的 hitbox」，不做遮挡截断。不加的话，幻灯片左上角的退出
+                    // 按钮（x≈275）与底层工具栏的「打开文件夹」按钮（x≈273 起）
+                    // 位置重叠，点 X 会同时命中两者 —— 幻灯片退出、文件对话框
+                    // 也弹出来。occlude() 让覆盖层阻断后方元素的鼠标交互。
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .child(build_slideshow(&state, model.clone(), cx)),
+                )
+                .into_any_element()
         } else {
-            build_browser(state.clone(), model.clone(), window, cx)
+            browser
         };
 
         div()
             .size_full()
             .relative()
             .flex()
-            .bg(colors.bg)
+            .bg(bg)
             // 焦点落在窗口内元素时，element 级 on_action 能捕获冒泡上来的 action。
             // 焦点为空时派发路径只有窗口根节点，够不到这里 —— 那种情况由 launch()
             // 里注册的 App 级全局 on_action 兜底（两条路径互斥，不会重复触发）。
@@ -361,8 +391,8 @@ impl Render for RootView {
 fn build_browser(
     state: Arc<AppState>,
     model: Entity<AppState>,
-    window: &Window,
-    cx: &Context<RootView>,
+    window: &mut Window,
+    cx: &mut Context<RootView>,
 ) -> AnyElement {
     let colors = &cx.theme().colors;
     let n = state.filtered_idxs.len();
@@ -382,37 +412,30 @@ fn build_browser(
                 .py(px(8.0))
                 .border_b_1()
                 .border_color(colors.border)
-                .child(
-                    Button::new("open", "打开文件夹").on_click({
-                        let model = model.clone();
-                        move |_, _, cx| open_folder(model.clone(), cx)
+                .child(Button::new("open", "打开文件夹").on_click({
+                    let model = model.clone();
+                    move |_, _, cx| open_folder(model.clone(), cx)
+                }))
+                .child(div().text_color(colors.fg_muted).text_size(px(13.0)).child(
+                    SharedString::from(if state.scan.active {
+                        format!("共: {} 张（读取中…）", n)
+                    } else {
+                        format!("共: {} 张", n)
                     }),
-                )
-                .child(
-                    div()
-                        .text_color(colors.fg_muted)
-                        .text_size(px(13.0))
-                        .child(SharedString::from(if state.scan.active {
-                            format!("共: {} 张（读取中…）", n)
-                        } else {
-                            format!("共: {} 张", n)
-                        })),
-                )
+                ))
                 .when(n > 0, |bar| {
-                    bar.child(
-                        Button::new("slideshow", "幻灯片模式").on_click({
-                            let model = model.clone();
-                            move |_, _, cx| {
-                                model.update(cx, |s, cx| {
-                                    if s.current_image_idx.is_none() {
-                                        s.current_image_idx = Some(0);
-                                    }
-                                    s.in_slideshow = true;
-                                    cx.notify();
-                                });
-                            }
-                        }),
-                    )
+                    bar.child(Button::new("slideshow", "幻灯片模式").on_click({
+                        let model = model.clone();
+                        move |_, _, cx| {
+                            model.update(cx, |s, cx| {
+                                if s.current_image_idx.is_none() {
+                                    s.current_image_idx = Some(0);
+                                }
+                                s.in_slideshow = true;
+                                cx.notify();
+                            });
+                        }
+                    }))
                 })
                 .child(
                     Button::new(
@@ -521,8 +544,8 @@ fn grid_layout(content_w: f32) -> (usize, f32) {
 fn build_grid(
     state: Arc<AppState>,
     model: Entity<AppState>,
-    window: &Window,
-    cx: &Context<RootView>,
+    window: &mut Window,
+    cx: &mut Context<RootView>,
 ) -> AnyElement {
     let n = state.filtered_idxs.len();
     if n == 0 {
@@ -734,15 +757,14 @@ fn build_thumbnail_card(
         .child(picture)
         .child(caption);
 
-    card
-        .on_click(move |_, _, cx| {
-            model_cell.update(cx, |s, cx| {
-                s.current_image_idx = Some(idx);
-                s.in_slideshow = true;
-                cx.notify();
-            });
-        })
-        .into_any_element()
+    card.on_click(move |_, _, cx| {
+        model_cell.update(cx, |s, cx| {
+            s.current_image_idx = Some(idx);
+            s.in_slideshow = true;
+            cx.notify();
+        });
+    })
+    .into_any_element()
 }
 
 /// 侧边栏：标题 + 可滚动的文件树。
@@ -1010,29 +1032,28 @@ fn build_slideshow(
         .min_w_0()
         .when_some(raw_idx, |body, raw_idx| {
             let path = state.image_paths[raw_idx].clone();
-            body
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .child(ImageViewer::new("viewer", path)),
-                )
-                // 底部操作提示。
-                .child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .right_0()
-                        .py(px(8.0))
-                        .flex()
-                        .justify_center()
-                        .text_size(px(12.0))
-                        .text_color(colors.fg_muted)
-                        .child(SharedString::from(
-                            "Esc 退出 · 上一张/下一张切换 · 滚轮缩放 / 拖动平移",
-                        )),
-                )
+            body.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(ImageViewer::new("viewer", path)),
+            )
+            // 底部操作提示。
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .py(px(8.0))
+                    .flex()
+                    .justify_center()
+                    .text_size(px(12.0))
+                    .text_color(colors.fg_muted)
+                    .child(SharedString::from(
+                        "Esc 退出 · 上一张/下一张切换 · 滚轮缩放 / 拖动平移",
+                    )),
+            )
         });
 
     div()
@@ -1041,6 +1062,11 @@ fn build_slideshow(
         .flex_col()
         .flex_1()
         .min_w_0()
+        // 幻灯片既可能作为根 div 的直接子元素（早期结构），也可能被塞进
+        // absolute().inset_0() 的覆盖层里（当前结构：grid 常驻树中，幻灯片
+        // 叠在上面）。覆盖层不是 flex 容器，flex_1 在其中不生效，容器会塌缩成
+        // 只剩 header 高度、大图区域为 0 尺寸 —— 必须显式 size_full 撑满。
+        .size_full()
         .bg(colors.bg)
         .child(header)
         .child(body)
@@ -1170,7 +1196,9 @@ fn navigate(s: &mut AppState, delta: i32) {
 
 /// 应用入口：初始化 Ely + 主题，绑定快捷键与全局 action，启动后台事件泵，打开窗口。
 fn launch(cx: &mut App) -> WindowHandle<RootView> {
-    ely_core::init(cx).expect("Ely failed to start");
+    // 新门面包的 init 除了 ely-core 的主题/快捷键，还会额外绑定各垂直 crate
+    // （editor/terminal 等）的快捷键，比直接调 ely_core::init 更完整。
+    ely_gpui_component::init(cx).expect("Ely failed to start");
     Theme::set_mode_now(Mode::Dark, cx);
 
     let model = cx.new(|_| AppState::default());
@@ -1267,12 +1295,19 @@ fn launch(cx: &mut App) -> WindowHandle<RootView> {
         .expect("open window");
 
     cx.activate(true);
+
+    // 测试/自动化入口：ELY_FOLDER 指定目录时跳过文件对话框直接扫描（与 cpui 的
+    // CPUI_FOLDER 对齐）。不影响正常交互使用。
+    if let Some(folder) = std::env::var_os("ELY_FOLDER") {
+        start_scan(PathBuf::from(folder), model.clone(), cx);
+    }
+
     window
 }
 
 fn main() {
     gpui_platform::application()
-        .with_assets(ely_core::Assets)
+        .with_assets(ely_gpui_component::Assets)
         .run(|cx: &mut App| {
             launch(cx);
         });
