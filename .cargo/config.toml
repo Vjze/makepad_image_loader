@@ -1,0 +1,11 @@
+# MSVC 的 C 编译器默认用 C17 之前的标准，libdeflate-sys 1.27 的 C 代码用了 C11
+# atomics（vcruntime_c11_stdatomic.h 在低于 C11 时报 "C atomics require C11 or later"）。
+# 该 crate 由 masonry 的 testing feature → masonry_testing → oxipng 引入，是
+# xilem_app 的 dev-dependency 链，只影响 `cargo test`，不影响正式二进制。
+# 这里显式给 cc-rs 传 /std:c11，让 MSVC 以 C11 标准编译这些 C 源文件。
+#
+# 注意：cc-rs 读取的是 CFLAGS_<target> 环境变量，target 名为 cc-rs 的写法
+# （连字符转下划线），x86_64-pc-windows-msvc → x86_64_pc_windows_msvc。
+# 保留用户显式设置的值：默认的 force = false 让已有环境变量优先。
+[env]
+CFLAGS_x86_64_pc_windows_msvc = "/std:c11"
