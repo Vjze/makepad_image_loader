@@ -1,5 +1,9 @@
+use std::sync::Arc;
+
 use makepad_widgets::*;
-use crate::actions::{ThumbDecoded, ThumbFailed};
+use makepad_widgets::makepad_platform::thread::Class;
+
+use crate::scan::ThumbMsg;
 use crate::state::State;
 use crate::thumb::{
     rgba8_to_argb_u32, THUMB_MAX_DIM, THUMB_MAX_IN_FLIGHT, THUMB_MAX_TEXTURES,
@@ -8,7 +12,8 @@ use crate::widgets::image_card::ImageCardWidget;
 
 // ---------------------------------------------------------------------------
 // ImageGrid：外层 PortalList（flow: Down），每行一个 ImageRow
-//   负责处理 ThumbDecoded（缩略图纹理更新与 LRU）—— 这是它触发的资源
+//   负责处理后台解码好的缩略图（纹理更新与 LRU）—— 这是它触发的资源。
+//   解码结果经共享状态队列回传（见 scan.rs），在 Event::Signal 里一次性取走。
 // ---------------------------------------------------------------------------
 script_mod! {
     use mod.prelude.widgets.*
@@ -72,53 +77,77 @@ impl Widget for ImageGrid {
 
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         self.view.handle_event(cx, event, scope);
-        // 必须显式调用 widget_match_event，否则 handle_actions（ThumbDecoded 纹理更新）不会触发
+        // 后台解码完成会调 SignalToUI::set_ui_signal()，事件循环投递 Event::Signal。
+        // 在这里一次性取走共享状态里的全部解码结果（队列语义，不丢中间结果）。
+        if let Event::Signal = event {
+            self.apply_decoded_thumbs(cx, scope);
+        }
         self.widget_match_event(cx, event, scope);
     }
 }
 
 impl WidgetMatchEvent for ImageGrid {
-    fn handle_actions(&mut self, cx: &mut Cx, actions: &Actions, scope: &mut Scope) {
-        // 缩略图解码完成 → 更新纹理并维护 LRU（由 ImageGrid 负责其触发的资源）
-        for action in actions.iter() {
-            let state = scope.data.get_mut::<State>().unwrap();
-            if let Some(t) = action.downcast_ref::<ThumbDecoded>() {
-                // 丢弃过期代际的解码结果（来自之前文件夹的后台线程）。
-                if t.generation != state.generation {
-                    continue;
-                }
-                let mut ib = ImageBuffer::default();
-                ib.width = t.width;
-                ib.height = t.height;
-                ib.data = t.data.clone();
-                let tex = ib.into_new_texture(cx);
-                state.thumb_textures.insert(t.image_idx, tex);
-                // 先去重再入队：重复 push 会让 LRU 淘汰掉仍在显示的位图。
-                state.thumb_order.retain(|i| *i != t.image_idx);
-                state.thumb_order.push(t.image_idx);
-                state.thumb_in_flight.remove(&t.image_idx);
-                state.failed_image_idxs.remove(&t.image_idx);
-                while state.thumb_textures.len() > THUMB_MAX_TEXTURES {
-                    if let Some(victim) = state.thumb_order.first().copied() {
-                        state.thumb_order.remove(0);
-                        state.thumb_textures.remove(&victim);
-                        // 关键：被淘汰的索引必须允许重新解码，否则卡片会永久空白。
-                        state.loaded_image_idxs.remove(&victim);
-                    } else {
-                        break;
+    /// 缩略图结果不再走 action 通道：后台解码完成后写入共享状态队列，
+    /// 由 `Event::Signal` 触发 `apply_decoded_thumbs` 消费。
+    fn handle_actions(&mut self, _cx: &mut Cx, _actions: &Actions, _scope: &mut Scope) {}
+}
+
+impl ImageGrid {
+    /// 消费后台解码好的缩略图：更新纹理并维护 LRU（由 ImageGrid 负责其触发的资源）。
+    fn apply_decoded_thumbs(&mut self, cx: &mut Cx, scope: &mut Scope) {
+        let results = {
+            let state = scope.data.get::<State>().unwrap();
+            state.shared.drain_thumb()
+        };
+        if results.is_empty() {
+            return;
+        }
+        let state = scope.data.get_mut::<State>().unwrap();
+        let mut touched = false;
+        for msg in results {
+            // 过期结果不需要在这里比对代际：切换文件夹时整个 `Arc<Shared>` 被换掉，
+            // 旧任务的结果落在旧 Arc 里，压根不会被 drain 到。
+            match msg {
+                ThumbMsg::Decoded {
+                    image_idx,
+                    width,
+                    height,
+                    data,
+                } => {
+                    let mut ib = ImageBuffer::default();
+                    ib.width = width;
+                    ib.height = height;
+                    ib.data = data;
+                    let tex = ib.into_new_texture(cx);
+                    state.thumb_textures.insert(image_idx, tex);
+                    // 先去重再入队：重复 push 会让 LRU 淘汰掉仍在显示的位图。
+                    state.thumb_order.retain(|i| *i != image_idx);
+                    state.thumb_order.push(image_idx);
+                    state.thumb_in_flight.remove(&image_idx);
+                    state.failed_image_idxs.remove(&image_idx);
+                    while state.thumb_textures.len() > THUMB_MAX_TEXTURES {
+                        if let Some(victim) = state.thumb_order.first().copied() {
+                            state.thumb_order.remove(0);
+                            state.thumb_textures.remove(&victim);
+                            // 关键：被淘汰的索引必须允许重新解码，否则卡片会永久空白。
+                            state.loaded_image_idxs.remove(&victim);
+                        } else {
+                            break;
+                        }
                     }
+                    touched = true;
                 }
-                self.redraw(cx);
-            } else if let Some(f) = action.downcast_ref::<ThumbFailed>() {
-                if f.generation != state.generation {
-                    continue;
+                ThumbMsg::Failed { image_idx } => {
+                    // 失败也要释放配额：否则 8 张坏图就能卡死全部缩略图。
+                    state.thumb_in_flight.remove(&image_idx);
+                    state.loaded_image_idxs.remove(&image_idx);
+                    state.failed_image_idxs.insert(image_idx);
+                    touched = true;
                 }
-                // 失败也要释放配额：否则 8 张坏图就能卡死全部缩略图。
-                state.thumb_in_flight.remove(&f.image_idx);
-                state.loaded_image_idxs.remove(&f.image_idx);
-                state.failed_image_idxs.insert(f.image_idx);
-                self.redraw(cx);
             }
+        }
+        if touched {
+            self.redraw(cx);
         }
     }
 }
@@ -169,9 +198,9 @@ impl Widget for ImageRow {
                     }
                     let image_idx = first_idx + item_idx;
 
-                    let (filtered_image_idx, trigger_spawn, attach_tex, spawn_path, file_name, generation) = {
+                    let (filtered_image_idx, trigger_spawn, attach_tex, spawn_path, file_name, shared) = {
                         let state = scope.data.get_mut::<State>().unwrap();
-                        let generation = state.generation;
+                        let shared = Arc::clone(&state.shared);
                         let filtered_image_idx = state.filtered_image_idxs[image_idx];
                         // 已加载 / 在途 / 失败（负缓存）都不重复发任务。超在途上限时
                         // 本次只是跳过，下一帧 draw_walk 会再试，不会像以前那样
@@ -198,7 +227,14 @@ impl Widget for ImageRow {
                             .and_then(|n| n.to_str())
                             .unwrap_or_default()
                             .to_string();
-                        (filtered_image_idx, trigger_spawn, attach_tex, spawn_path, file_name, generation)
+                        (
+                            filtered_image_idx,
+                            trigger_spawn,
+                            attach_tex,
+                            spawn_path,
+                            file_name,
+                            shared,
+                        )
                     };
 
                     let card = list.item(cx, item_idx, live_id!(ImageCard));
@@ -233,29 +269,35 @@ impl Widget for ImageRow {
                         && let Some(image_path) = spawn_path {
                             // 复用公共 crate：解码时直接缩到 THUMB_MAX_DIM（不物化全尺寸
                             // RGBA8），再转 Makepad 纹理需要的 ARGB u32。
-                            std::thread::spawn(move || {
+                            //
+                            // 解码跑在 Makepad 自带的后台线程池上（`Class::Background`）：
+                            // CPU 预算会让它主动给 UI 的活儿让路，所以不会卡住界面。
+                            // 结果经共享状态队列回传 UI 线程：signal 只负责叫醒，
+                            // 数据本身在队列里 —— 一次唤醒就能取走期间积累的全部结果。
+                            let pool = cx.task_pool();
+                            let _ = pool.submit(Class::Background, move || {
                                 match image_loader_core::decode::decode_rgba8_scaled(
                                     &image_path,
                                     THUMB_MAX_DIM as u32,
                                 ) {
                                     Ok((w, h, rgba)) => {
                                         let data = rgba8_to_argb_u32(&rgba);
-                                        Cx::post_action(ThumbDecoded {
+                                        shared.push_thumb(ThumbMsg::Decoded {
                                             image_idx: filtered_image_idx,
                                             width: w as usize,
                                             height: h as usize,
                                             data,
-                                            generation,
                                         });
                                     }
                                     Err(_) => {
                                         // 失败必须回传，否则 in-flight / loaded 永久占用配额。
-                                        Cx::post_action(ThumbFailed {
+                                        shared.push_thumb(ThumbMsg::Failed {
                                             image_idx: filtered_image_idx,
-                                            generation,
                                         });
                                     }
                                 }
+                                // push_thumb 内部已在写入之后唤醒 UI：
+                                // signal 会合并，先 signal 后写会让 UI 读到空队列。
                             });
                         }
                     card.draw_all(cx, &mut Scope::empty());

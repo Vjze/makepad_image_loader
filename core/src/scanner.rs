@@ -179,6 +179,22 @@ pub fn count_entries(dir_path: &Path) -> usize {
     state.visited
 }
 
+/// 递归统计**图片文件**总数，用作进度条分母。
+///
+/// 与 [`count_entries`] 走同一套 `walk`，只是口径不同：
+/// - `count_entries` 数的是**目录项**（文件 + 子目录），对应「访问了多少项」；
+/// - `count_images` 数的是**图片张数**，对应「一共能看到多少张图」。
+///
+/// UI 层要的是后者：进度条分子是「已发现的图片张数」，分母必须是图片张数，
+/// 否则「已发现 == 总数」永远不成立（目录里的非图片文件会让分母偏大）。
+///
+/// 同样只列目录、不读文件内容，因此比解码便宜得多。
+pub fn count_images(dir_path: &Path) -> usize {
+    let mut state = WalkState::new();
+    let _ = walk(dir_path, 0, &mut state, &mut None);
+    state.next_idx
+}
+
 /// 流式递归扫描：每访问一个目录项回调一次 [`ScanEvent::Progress`]，每发现一张
 /// 图片回调一次 [`ScanEvent::Found`]，最后返回构建好的目录树。
 ///
@@ -251,6 +267,59 @@ mod tests {
         let scan = scan_directory(&root);
         assert_eq!(scan.image_paths.len(), 1, "symlink must not duplicate the image");
         assert_eq!(count_entries(&root), 2, "1 real dir + 1 image; alias counted but not followed");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `count_images` 必须与流式扫描发现的图片张数严格一致：
+    /// 进度条分子是「已发现张数」，分母是 `count_images`，两者口径必须相同，
+    /// 否则「已发现 == 总数」永远不成立。
+    #[test]
+    fn count_images_matches_streaming_scan() {
+        let root = std::env::temp_dir().join("image_loader_core_count_images_5d3a");
+        let sub = root.join("sub");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&sub).unwrap();
+        for i in 0..7 {
+            std::fs::write(root.join(format!("p{}.png", i)), b"x").unwrap();
+        }
+        for i in 0..3 {
+            std::fs::write(sub.join(format!("s{}.jpg", i)), b"x").unwrap();
+        }
+        // 非图片文件：计入 count_entries，但不计入 count_images。
+        std::fs::write(root.join("notes.txt"), b"x").unwrap();
+        std::fs::write(sub.join("readme.md"), b"x").unwrap();
+
+        let mut found = 0usize;
+        let mut last_index: Option<usize> = None;
+        scan_directory_streaming(&root, &mut |event| {
+            if let ScanEvent::Found { index, .. } = event {
+                let expected = match last_index {
+                    Some(i) => i + 1,
+                    None => 0,
+                };
+                assert_eq!(expected, index, "index 必须连续");
+                last_index = Some(index);
+                found += 1;
+            }
+        });
+
+        assert_eq!(count_images(&root), found, "count_images 必须等于实际发现的图片数");
+        assert_eq!(count_images(&root), 10);
+        assert!(
+            count_entries(&root) > count_images(&root),
+            "目录项数应当多于图片数（存在非图片文件）"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 空目录：两张数都是 0 —— UI 侧据此直接跳到 Done 状态。
+    #[test]
+    fn count_images_on_empty_dir_is_zero() {
+        let root = std::env::temp_dir().join("image_loader_core_count_images_empty_7b2e");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        assert_eq!(count_images(&root), 0);
+        assert_eq!(count_entries(&root), 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

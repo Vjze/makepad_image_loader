@@ -1,8 +1,9 @@
 use makepad_widgets::*;
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use crate::actions::OpenImage;
-use crate::scan_worker::{ScanMsg, ScanWorker};
+use crate::actions::{OpenImage, ScanTotal};
+use crate::scan::{ScanPhase, Shared};
 use crate::state::State;
 
 script_mod! {
@@ -76,8 +77,11 @@ script_mod! {
         State_bar {}
     }
 
-    // 后台扫描进度条：只在扫描期间显示，由 App 在 Event::Signal 中刷新。
-    // 填充比例通过 draw_bg 的 progress uniform 在 shader 里裁剪，无需改 layout。
+    // 扫描进度条：只在扫描期间显示，由 App 在 Event::Signal 中刷新。
+    // 用 Makepad 内置的 ProgressBar，三状态一一对应：
+    //   Start    → value = -1.0（不确定态，扫动条，不显示百分比）
+    //   Scanning → value = 已发现张数 / 总张数（确定态，自带百分比）
+    //   Done     → 整个 ScanBar 隐藏
     let ScanBar = View {
         width: Fill,
         height: Fit,
@@ -88,35 +92,17 @@ script_mod! {
         draw_bg +: { color: #x1a1a1f }
         padding: Inset{ left: 12.0, top: 6.0, right: 12.0, bottom: 6.0 }
 
-        scan_spinner := LoadingSpinner {
-            width: 16,
-            height: 16,
-            margin: Inset{ right: 8.0 }
-        }
         scan_status := Label {
-            text: "正在统计文件数…",
+            text: "正在统计图片总数…",
             margin: Inset{ right: 8.0 }
             draw_text +: { color: #c }
         }
         Filler {}
-        scan_fill := View {
-            width: 180,
-            height: 8,
-            margin: Inset{ right: 8.0 }
-            show_bg: true,
-            draw_bg +: {
-                color: #x54d5ff
-                progress: uniform(0.0)
-                pixel: fn() {
-                    let fill = 1.0 - smoothstep(self.progress - 0.004, self.progress + 0.004, self.pos.x);
-                    return self.color * fill;
-                }
-            }
-        }
-        scan_percent := Label {
-            width: 44,
-            text: "0%",
-            draw_text +: { color: #c }
+        scan_progress := ProgressBar {
+            width: 220,
+            height: 16,
+            show_percent: true,
+            value: -1.0,
         }
     }
 
@@ -282,13 +268,11 @@ pub struct App {
     ui: WidgetRef,
     #[rust]
     state: State,
-    /// 后台扫描句柄：worker 线程 + mpsc + SignalToUI 唤醒。
-    #[rust]
-    scan: ScanWorker,
 }
 
 impl App {
     fn load_image_paths(&mut self, cx: &mut Cx) {
+
         // headless 验收：设 `MAKEPAD_FOLDER` 时跳过系统对话框（脚本无法驱动 rfd），
         // 直接加载该目录，使 `MAKEPAD_HAL_SCRIPT` 能无交互复刻「加载文件夹→滚动→截图」。
         let path = if let Some(folder) = std::env::var_os("MAKEPAD_FOLDER") {
@@ -300,6 +284,9 @@ impl App {
             p.to_path_buf()
         };
 
+        // 换一份新的共享状态：旧后台任务握着旧 Arc，结果写进没人读的旧 Arc，
+        // 天然作废 —— 不再需要 generation 计数与逐条比对。
+        self.state.shared = Arc::new(Shared::default());
         self.state.image_paths.clear();
         self.state.filtered_image_idxs.clear();
         self.state.loaded_image_idxs.clear();
@@ -309,108 +296,141 @@ impl App {
         self.state.failed_image_idxs.clear();
         self.state.file_tree_data = None;
         self.state.current_image_idx = None;
-        // 递增代际，使旧文件夹遗留的后台解码结果与旧扫描消息都被丢弃。
-        self.state.generation = self.state.generation.wrapping_add(1);
+        self.state.scan_total = 0;
 
-        // 扫描交给后台线程：UI 立刻返回，靠 Event::Signal 分批回填。
+        // 进入「开始」状态：进度条不确定态、"打开文件夹"按钮关闭。
+        self.set_phase(cx, ScanPhase::Start);
+
+        // 后台扫描：Makepad 自带 TaskPool（Background 优先级，CPU 预算自动让路给 UI）。
         // 扫描逻辑复用公共 crate（与 Xilem / gpui 版一致）。
-        self.scan.start(path, self.state.generation);
-
-        self.set_scan_bar_visible(cx, true);
-        let fill = self.ui.view(cx, ids!(scan_fill));
-        fill.set_uniform(cx, live_id!(progress), &[0.0]);
-        let status = self.ui.label(cx, ids!(scan_status));
-        status.set_text(cx, "正在统计文件数…");
-        let percent = self.ui.label(cx, ids!(scan_percent));
-        percent.set_text(cx, "0%");
-        let all = self.ui.label(cx, ids!(all));
-        all.set_text(cx, "扫描中…");
+        let shared = Arc::clone(&self.state.shared);
+        if !crate::scan::spawn_scan(cx, path, shared) {
+            // 任务池不可用：别留一个永远转不出来的进度条。
+            self.set_phase(cx, ScanPhase::Done);
+        }
         self.ui.redraw(cx);
     }
 
-    /// worker 通过 `SignalToUI::set_ui_signal()` 唤醒 UI 后，在这里一次性消费
-    /// 队列里的所有批次：边扫边把图片追加到缩略图列表，并刷新进度条。
-    fn handle_scan_messages(&mut self, cx: &mut Cx) {
-        let messages = self.scan.poll();
-        if messages.is_empty() {
-            return;
-        }
-        let generation = self.state.generation;
-        let mut needs_redraw = false;
-        for msg in messages {
-            // 切换文件夹后，旧 worker 的结果一律丢弃。
-            if msg.generation() != generation {
-                continue;
+    /// 应用扫描状态：进度条形态 + "打开文件夹"按钮可用性。
+    ///
+    /// 按钮状态**只在这里**改：`Start`/`Scanning` 关闭，`Done` 打开。
+    /// （`handle_actions` 只在有 action 时才触发，所以 `handle_signal` 里还要
+    /// 再断言一次按钮状态，见下。）
+    fn set_phase(&mut self, cx: &mut Cx, phase: ScanPhase) {
+        self.state.phase = phase;
+
+        // 按钮：只有扫描结束才允许再选文件夹。
+        let enabled = phase.allows_open_folder();
+        self.ui.button(cx, ids!(search_btn)).set_enabled(cx, enabled);
+
+        match phase {
+            ScanPhase::Start => {
+                self.ui.view(cx, ids!(scan_bar)).set_visible(cx, true);
+                // value < 0 = 不确定态（扫动条），此时不显示百分比。
+                self.ui.progress_bar(cx, ids!(scan_progress)).set_value(cx, -1.0);
+                self.ui.label(cx, ids!(scan_status)).set_text(cx, "正在统计图片总数…");
+                self.ui.label(cx, ids!(all)).set_text(cx, "统计中…");
             }
-            match msg {
-                ScanMsg::Started { .. } => {
-                    self.set_scan_bar_visible(cx, true);
-                    needs_redraw = true;
-                }
-                ScanMsg::Counted { .. } => {
-                    self.update_scan_progress(cx);
-                    needs_redraw = true;
-                }
-                ScanMsg::Batch { found, .. } => {
-                    for (idx, path) in found {
-                        // index 由 scanner 顺序生成，必须与 image_paths 下标严格对齐。
-                        if idx == self.state.image_paths.len() {
-                            self.state.image_paths.push(path);
-                            self.state.filtered_image_idxs.push(idx);
-                        }
-                    }
-                    self.update_scan_progress(cx);
-                    let all = self.ui.label(cx, ids!(all));
-                    all.set_text(cx, &format!("已发现: {}张", self.state.image_paths.len()));
-                    needs_redraw = true;
-                }
-                ScanMsg::Done { tree, .. } => {
-                    self.state.file_tree_data = Some(tree);
-                    self.state.file_tree_open = true;
-                    let splitter = self.ui.splitter(cx, ids!(split_view));
-                    splitter.set_align(cx, SplitterAlign::FromA(200.0));
-                    let all = self.ui.label(cx, ids!(all));
-                    all.set_text(cx, &format!("共: {}张", self.state.image_paths.len()));
-                    self.set_scan_bar_visible(cx, false);
-                    // 规范化过滤索引并加载第一张（与原同步版扫描完成后的行为一致）。
-                    self.filter_image_paths(cx, "");
-                    needs_redraw = true;
-                }
+            ScanPhase::Scanning => {
+                self.ui.view(cx, ids!(scan_bar)).set_visible(cx, true);
+                self.refresh_progress(cx);
+            }
+            ScanPhase::Done => {
+                self.ui.view(cx, ids!(scan_bar)).set_visible(cx, false);
+                let all = self.ui.label(cx, ids!(all));
+                all.set_text(cx, &format!("共: {}张", self.state.image_paths.len()));
             }
         }
-        if needs_redraw {
+        self.ui.redraw(cx);
+    }
+
+    /// 刷新进度条与状态文字（`Scanning` 态）。
+    fn refresh_progress(&mut self, cx: &mut Cx) {
+        let found = self.state.image_paths.len();
+        let total = self.state.scan_total;
+        let ratio = if total == 0 {
+            0.0
+        } else {
+            found as f64 / total as f64
+        };
+        self.ui.progress_bar(cx, ids!(scan_progress)).set_value(cx, ratio);
+
+        let current = self.state.shared.scan.lock().unwrap().current.clone();
+        let short: String = current.chars().take(32).collect();
+        let status = self.ui.label(cx, ids!(scan_status));
+        status.set_text(cx, &format!("扫描中 {}/{} · {}", found, total, short));
+        let all = self.ui.label(cx, ids!(all));
+        all.set_text(cx, &format!("已发现: {}张", found));
+    }
+
+    /// 扫描完成判定：已发现张数达到总数 **且** 目录树已到齐 → 进入 `Done`。
+    ///
+    /// 放在 `handle_signal` 与 `handle_actions` 两处都调用：总数走 action、增量走
+    /// signal，两条通路到达顺序不定，任何一边都要能补上判定。
+    ///
+    /// 返回是否发生了状态迁移。
+    fn maybe_finish(&mut self, cx: &mut Cx) -> bool {
+        if self.state.phase != ScanPhase::Scanning {
+            return false;
+        }
+        let found = self.state.image_paths.len();
+        if found < self.state.scan_total {
+            return false;
+        }
+        if self.state.file_tree_data.is_none() {
+            return false; // 目录树还没到，等下一次 signal
+        }
+        self.set_phase(cx, ScanPhase::Done);
+        // 规范化过滤索引并加载第一张（与原同步版扫描完成后的行为一致）。
+        self.filter_image_paths(cx, "");
+        true
+    }
+
+    /// 消费后台扫描的增量。
+    ///
+    /// 后台线程写完共享状态后调 `SignalToUI::set_ui_signal()` 叫醒 UI，
+    /// 事件循环把控制权交回这里 —— 一次 `take_scan` 取走期间积累的全部结果。
+    ///
+    /// signal 是**电平触发且合并**的（一次唤醒对应一次 `Event::Signal`），
+    /// 所以数据必须走队列而不是单值槽位 —— 队列保证一次唤醒能取走全部结果。
+    fn handle_scan_batch(&mut self, cx: &mut Cx) {
+        let batch = self.state.shared.take_scan();
+        let mut changed = false;
+
+        if !batch.items.is_empty() {
+            for (idx, path) in batch.items {
+                // index 由 scanner 顺序生成，必须与 image_paths 下标严格对齐。
+                if idx == self.state.image_paths.len() {
+                    self.state.image_paths.push(path);
+                    self.state.filtered_image_idxs.push(idx);
+                }
+            }
+            changed = true;
+        }
+        if let Some(tree) = batch.tree {
+            self.state.file_tree_data = Some(tree);
+            self.state.file_tree_open = true;
+            let splitter = self.ui.splitter(cx, ids!(split_view));
+            splitter.set_align(cx, SplitterAlign::FromA(200.0));
+            changed = true;
+        }
+        if changed && self.state.phase == ScanPhase::Scanning {
+            self.refresh_progress(cx);
+        }
+        // 「当前数量 == 总数」→ Done
+        if self.maybe_finish(cx) {
+            changed = true;
+        }
+        // 按钮状态复述：handle_actions 只在有 action 时才触发，这里再断言一次，
+        // 免得任务结束后按钮还停在灰色不可点。
+        self.ui
+            .button(cx, ids!(search_btn))
+            .set_enabled(cx, self.state.phase.allows_open_folder());
+        if changed {
             self.ui.redraw(cx);
         }
     }
 
-    /// 进度条：shader uniform 控制填充比例，Label 显示百分比与当前文件名。
-    fn update_scan_progress(&self, cx: &mut Cx) {
-        let ratio = self.scan.progress();
-        let fill = self.ui.view(cx, ids!(scan_fill));
-        fill.set_uniform(cx, live_id!(progress), &[ratio]);
-
-        let percent = self.ui.label(cx, ids!(scan_percent));
-        percent.set_text(cx, &format!("{}%", (ratio * 100.0).round() as usize));
-
-        let status = if self.scan.total() == 0 {
-            "正在统计文件数…".to_string()
-        } else {
-            let short: String = self.scan.current().chars().take(32).collect();
-            format!(
-                "扫描中 {}/{} · {}",
-                self.scan.visited(),
-                self.scan.total(),
-                short
-            )
-        };
-        let label = self.ui.label(cx, ids!(scan_status));
-        label.set_text(cx, &status);
-    }
-
-    fn set_scan_bar_visible(&self, cx: &mut Cx, visible: bool) {
-        let bar = self.ui.view(cx, ids!(scan_bar));
-        bar.set_visible(cx, visible);
-    }
     pub fn filter_image_paths(&mut self, _cx: &mut Cx, query: &str) {
         self.state.filtered_image_idxs.clear();
         let needle = query.to_lowercase();
@@ -522,17 +542,14 @@ impl AppMain for App {
         }
         // headless 自动化：后台扫描线程的 `SignalToUI` 在 offscreen 下可能不被自动化事件循环
         // 泵到，导致扫描卡在 0%、缩略图永不出现、`wait_frame` 因等不到重绘而阻塞。这里在
-        // headless 模式下每帧主动消费扫描消息，保证无交互时扫描与缩略图也能推进。
+        // headless 模式下每帧主动消费扫描增量，保证无交互时扫描与缩略图也能推进。
         // 正常交互模式仍走 `Event::Signal`，不受影响（此处不执行）。
         if std::env::var_os("MAKEPAD_FOLDER").is_some() && matches!(event, Event::Draw(_)) {
-            self.handle_scan_messages(cx);
+            self.handle_scan_batch(cx);
         }
         self.match_event(cx, event);
-        // 后台 worker 调 SignalToUI::set_ui_signal() 后，事件循环投递
-        // Event::Signal；在这里批量取回扫描增量并重绘。
-        if matches!(event, Event::Signal) {
-            self.handle_scan_messages(cx);
-        }
+        // 后台任务调 SignalToUI::set_ui_signal() 后，事件循环投递 Event::Signal；
+        // 由 MatchEvent::handle_signal 统一消费（见下）。
         if let Event::KeyDown(ke) = event {
             match ke.key_code {
                 KeyCode::Escape => {
@@ -563,11 +580,34 @@ impl AppMain for App {
 }
 
 impl MatchEvent for App {
+    /// 后台任务（Makepad TaskPool）写完共享状态后调 `SignalToUI::set_ui_signal()`，
+    /// 事件循环把控制权交回这里：`Event::Signal` 一到就把共享状态里的增量全部取走。
+    ///
+    /// signal 是**电平触发且合并**的（一次唤醒对应一次 Event::Signal），
+    /// 所以数据必须走队列而不是单个槽位 —— 队列保证一次唤醒能取走期间积累的全部结果。
+    fn handle_signal(&mut self, cx: &mut Cx) {
+        self.handle_scan_batch(cx);
+    }
+
     fn handle_actions(&mut self, cx: &mut Cx, actions: &Actions) {
-        // 组件各自处理完自身 action 后，通过 OpenImage 命令请求 App 协调。
-        // 注意：cx.widget_action 发出的顶层 action 是 WidgetAction，
-        // 真正的 OpenImage 包在 WidgetAction.action 里，需要两层 downcast。
         for action in actions.iter() {
+            // 后台扫描线程回传的**图片总数**：走 action 通道，产出的是裸 action，
+            // 直接 downcast，不要套 `WidgetAction`。
+            if let Some(total) = action.downcast_ref::<ScanTotal>() {
+                self.state.scan_total = total.total;
+                if total.total == 0 {
+                    // 0 张：直接跳到结束状态。
+                    self.set_phase(cx, ScanPhase::Done);
+                } else {
+                    self.set_phase(cx, ScanPhase::Scanning);
+                }
+                // 增量可能已经先到了（action 与 signal 是两条独立通路，顺序不定），
+                // 这里补一次完成判定。
+                self.maybe_finish(cx);
+            }
+            // 组件各自处理完自身 action 后，通过 OpenImage 命令请求 App 协调。
+            // 注意：cx.widget_action 发出的顶层 action 是 WidgetAction，
+            // 真正的 OpenImage 包在 WidgetAction.action 里，需要两层 downcast。
             if let Some(wa) = action.downcast_ref::<WidgetAction>()
                 && let Some(open) = wa.action.downcast_ref::<OpenImage>()
             {

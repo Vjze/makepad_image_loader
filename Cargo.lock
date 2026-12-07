@@ -3926,7 +3926,6 @@ dependencies = [
  "image_loader_core",
  "makepad-widgets",
  "rfd",
- "tokio",
 ]
 
 [[package]]
