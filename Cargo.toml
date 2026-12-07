@@ -7,8 +7,12 @@ name = "img_loader"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["tweaker"]
+tweaker = ["dep:makepad-widgets-tweaker", "makepad-widgets/data", "makepad-widgets/dock", "makepad-widgets/fab"]
 [dependencies]
 makepad-widgets = { git = "https://github.com/makepad/makepad.git", branch = "main" }
+makepad-widgets-tweaker = { git = "https://github.com/makepad/makepad.git", branch = "main", optional = true }
 image_loader_core = { path = "core" }
 rfd = "0.17.2"
 # 后台扫描与缩略图解码都挂在 Makepad 自带的 TaskPool 上

@@ -20,5 +20,5 @@ fn main() {
     // 要求把进程主线程交给 HAL（expect_main_loop / run_main_loop），否则
     // hal_open 直接拒绝创建会话并报 "the HAL refused to open a session"。
     // run_app() 等价于宏生成的 main：主线程跑 HAL 事件循环，app 跑在独立线程。
-    makepad_widgets::run_app(img_loader::app::app_main)
+    img_loader::makepad_widgets::run_app(img_loader::app::app_main)
 }

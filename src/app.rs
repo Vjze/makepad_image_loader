@@ -225,34 +225,34 @@ script_mod! {
         ui: Root {
             main_window := Window {
                 caption_bar := SolidView {
-                            width: Fill
-                            height: Fit
-                            flow: Right
-                            left_controls := View {
-                                width: Fit
-                                height: Fit
-                                flow: Right
-                                align: Align {x: 0.0 y: 0.5}
-                                margin: Inset {left: 8.0 top: 0.0}
-                                filetree_btn := CaptionChromeToggle {}
-                            }
-                            caption_label := View {
-                                            width: Fill
-                                            height: Fill
-                                            align: VCenter
-                                        }
-                                        windows_buttons := View {
-                                            width: Fit height: Fit
-                                            min := MolyDesktopButton {
-                                                draw_bg +: {button_type: DesktopButtonType.WindowsMin}
-                                            }
-                                            max := MolyDesktopButton {
-                                                draw_bg +: {button_type: DesktopButtonType.WindowsMax}
-                                            }
-                                            close := MolyDesktopButton {
-                                                draw_bg +: {button_type: DesktopButtonType.WindowsClose}
-                                            }
-                                        }
+                    width: Fill
+                    height: Fit
+                    flow: Right
+                    left_controls := View {
+                        width: Fit
+                        height: Fit
+                        flow: Right
+                        align: Align {x: 0.0 y: 0.5}
+                        margin: Inset {left: 8.0 top: 0.0}
+                        filetree_btn := CaptionChromeToggle {}
+                    }
+                    caption_label := View {
+                        width: Fill
+                        height: Fill
+                        align: VCenter
+                    }
+                    windows_buttons := View {
+                        width: Fit height: Fit
+                        min := MolyDesktopButton {
+                            draw_bg +: {button_type: DesktopButtonType.WindowsMin}
+                        }
+                        max := MolyDesktopButton {
+                            draw_bg +: {button_type: DesktopButtonType.WindowsMax}
+                        }
+                        close := MolyDesktopButton {
+                            draw_bg +: {button_type: DesktopButtonType.WindowsClose}
+                        }
+                    }
                 }
                 window.inner_size: vec2(1280, 768)
                 window.title: "Image_Loader"
@@ -272,7 +272,6 @@ pub struct App {
 
 impl App {
     fn load_image_paths(&mut self, cx: &mut Cx) {
-
         // headless 验收：设 `MAKEPAD_FOLDER` 时跳过系统对话框（脚本无法驱动 rfd），
         // 直接加载该目录，使 `MAKEPAD_HAL_SCRIPT` 能无交互复刻「加载文件夹→滚动→截图」。
         let path = if let Some(folder) = std::env::var_os("MAKEPAD_FOLDER") {
@@ -321,14 +320,20 @@ impl App {
 
         // 按钮：只有扫描结束才允许再选文件夹。
         let enabled = phase.allows_open_folder();
-        self.ui.button(cx, ids!(search_btn)).set_enabled(cx, enabled);
+        self.ui
+            .button(cx, ids!(search_btn))
+            .set_enabled(cx, enabled);
 
         match phase {
             ScanPhase::Start => {
                 self.ui.view(cx, ids!(scan_bar)).set_visible(cx, true);
                 // value < 0 = 不确定态（扫动条），此时不显示百分比。
-                self.ui.progress_bar(cx, ids!(scan_progress)).set_value(cx, -1.0);
-                self.ui.label(cx, ids!(scan_status)).set_text(cx, "正在统计图片总数…");
+                self.ui
+                    .progress_bar(cx, ids!(scan_progress))
+                    .set_value(cx, -1.0);
+                self.ui
+                    .label(cx, ids!(scan_status))
+                    .set_text(cx, "正在统计图片总数…");
                 self.ui.label(cx, ids!(all)).set_text(cx, "统计中…");
             }
             ScanPhase::Scanning => {
@@ -353,7 +358,9 @@ impl App {
         } else {
             found as f64 / total as f64
         };
-        self.ui.progress_bar(cx, ids!(scan_progress)).set_value(cx, ratio);
+        self.ui
+            .progress_bar(cx, ids!(scan_progress))
+            .set_value(cx, ratio);
 
         let current = self.state.shared.scan.lock().unwrap().current.clone();
         let short: String = current.chars().take(32).collect();
@@ -524,11 +531,14 @@ impl App {
 
 impl AppMain for App {
     fn script_mod(vm: &mut ScriptVm) -> ScriptValue {
-        makepad_widgets::theme_mod(vm);
-        script_eval!(vm, {
-            mod.theme = mod.themes.dark
-        });
-        makepad_widgets::widgets_mod(vm);
+        // tweaker::link 必须在第一次 script_mod 之前调用：它只是把 tweaker_mod
+        // 挂到 WindowFamilies 上，真正注册由后面的 script_mod 完成。
+        #[cfg(feature = "tweaker")]
+        makepad_widgets_tweaker::link(vm);
+        // 必须用聚合入口 script_mod（= theme_mod + widgets_mod + desktop_style），
+        // 不能只调 widgets_mod —— 前者才创建 mod.prelude / mod.theme / mod.themes，
+        // 后者第 876 行就要用它们，缺了会在 DSL 编译期刷出几百条 "property not found"。
+        makepad_widgets::script_mod(vm);
         crate::script_mod(vm);
         self::script_mod(vm)
     }
@@ -538,6 +548,12 @@ impl AppMain for App {
             self.state.bootstrapped = true;
             if std::env::var_os("MAKEPAD_FOLDER").is_some() {
                 self.load_image_paths(cx);
+            }
+            // 无交互验证 tweaker 面板：MAKEPAD_TWEAKER=1 首帧直接打开。
+            // 正常交互用 F9 切换（见下方 KeyCode 分支），两者都不依赖 devtools 开关。
+            #[cfg(feature = "tweaker")]
+            if std::env::var("MAKEPAD_TWEAKER").as_deref() == Ok("1") {
+                makepad_widgets_tweaker::tweaker::set_tweak_on(cx, true);
             }
         }
         // headless 自动化：后台扫描线程的 `SignalToUI` 在 offscreen 下可能不被自动化事件循环
@@ -560,22 +576,30 @@ impl AppMain for App {
                 }
                 KeyCode::ArrowLeft if self.state.in_slideshow => self.navigate_left(cx),
                 KeyCode::ArrowRight if self.state.in_slideshow => self.navigate_right(cx),
+                // F9 程序化切换 tweaker：官方 F12 需要 --devtools / MAKEPAD_DEVTOOLS=1，
+                // 这里直接调 set_tweak_on，普通运行也能开关面板。
+                #[cfg(feature = "tweaker")]
+                KeyCode::F9 if !ke.is_repeat => {
+                    let on = !makepad_widgets_tweaker::tweaker::tweak_is_on();
+                    makepad_widgets_tweaker::tweaker::set_tweak_on(cx, on);
+                }
                 _ => {}
             }
         }
-        let mut scope = Scope::with_data(&mut self.state);
-        self.ui.handle_event(cx, event, &mut scope);
+        // caption_bar 里的侧边栏按钮不是窗口拖动柄：命中它时把拖动查询改为
+        // Client，否则按住按钮拖窗口会移动整个窗口而不是点按钮。
         if let Event::WindowDragQuery(dq) = event {
             let main_window = self.ui.window(cx, ids!(main_window));
             if Some(dq.window_id) == main_window.window_id() {
                 let sidebar_rect = self.ui.button(cx, ids!(filetree_btn)).area().rect(cx);
-
                 if sidebar_rect.contains(dq.abs) {
                     dq.response.set(WindowDragQueryResponse::Client);
                     cx.set_cursor(MouseCursor::Default);
                 }
             }
         }
+        let mut scope = Scope::with_data(&mut self.state);
+        self.ui.handle_event(cx, event, &mut scope);
     }
 }
 
