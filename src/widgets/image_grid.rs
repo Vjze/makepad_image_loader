@@ -6,7 +6,8 @@ use makepad_widgets::makepad_platform::thread::Class;
 use crate::scan::ThumbMsg;
 use crate::state::State;
 use crate::thumb::{
-    rgba8_to_argb_u32, THUMB_MAX_DIM, THUMB_MAX_IN_FLIGHT, THUMB_MAX_TEXTURES,
+    rgba8_to_argb_u32, GRID_CARD_WIDTH, GRID_SPACING, THUMB_MAX_DIM, THUMB_MAX_IN_FLIGHT,
+    THUMB_MAX_TEXTURES,
 };
 use crate::widgets::image_card::ImageCardWidget;
 
@@ -22,11 +23,11 @@ script_mod! {
     mod.widgets.ImageRowBase = #(ImageRow::register_widget(vm))
     mod.widgets.ImageRow = set_type_default() do mod.widgets.ImageRowBase{
         width: Fill,
-        height: 330,
+        height: 250,
         PortalList {
-            height: 330,
+            height: 250,
             flow: Right,
-            spacing: 12.0,
+            spacing: 14.0,
             ImageCard := mod.widgets.ImageCardWidget {}
         }
     }
@@ -55,8 +56,8 @@ impl Widget for ImageGrid {
             let state = scope.data.get_mut::<State>().unwrap();
             if let Some(mut list) = item.as_portal_list().borrow_mut() {
                 let grid_width = cx.peek_walk_turtle(walk).size.x.max(1.0);
-                let spacing = 12.0;
-                let card_width = 260.0;
+                let spacing = GRID_SPACING;
+                let card_width = GRID_CARD_WIDTH;
                 let cols = ((grid_width + spacing) / (card_width + spacing))
                     .floor()
                     .max(1.0) as usize;
@@ -173,8 +174,8 @@ impl Widget for ImageRow {
         };
 
         let rect = cx.peek_walk_turtle(walk);
-        let card_width = 260.0_f64;
-        let spacing = 12.0_f64;
+        let card_width = GRID_CARD_WIDTH;
+        let spacing = GRID_SPACING;
         let row_content_width =
             num_items as f64 * card_width + (num_items.saturating_sub(1)) as f64 * spacing;
         let margin_left = ((rect.size.x - row_content_width) * 0.5).max(0.0);

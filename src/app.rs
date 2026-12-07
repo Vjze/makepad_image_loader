@@ -12,29 +12,8 @@ script_mod! {
 
     let LEFT_ARROW = crate_resource("self://resources/left_arrow.svg");
     let RIGHT_ARROW = crate_resource("self://resources/right_arrow.svg");
-    let LOOKING_GLASS = crate_resource("self://resources/looking_glass.svg");
 
-    let scene_cyan = RadGradient {
-            cx: 0.5 cy: 0.5 r: 0.5
-            Stop { offset: 0 color: #x54d5ff opacity: 0.50 }
-            Stop { offset: 0.5 color: #x2e7cff opacity: 0.15 }
-            Stop { offset: 1 color: #x2e7cff opacity: 0.0 }
-        }
-        let scene_gold = RadGradient {
-            cx: 0.5 cy: 0.5 r: 0.5
-            Stop { offset: 0 color: #xffc86f opacity: 0.45 }
-            Stop { offset: 0.55 color: #xff8f3a opacity: 0.12 }
-            Stop { offset: 1 color: #xff8f3a opacity: 0.0 }
-        }
-        let scene_violet = RadGradient {
-            cx: 0.5 cy: 0.5 r: 0.5
-            Stop { offset: 0 color: #xd79cff opacity: 0.40 }
-            Stop { offset: 0.55 color: #xf7f67ff opacity: 0.10 }
-            Stop { offset: 1 color: #xf7f67ff opacity: 0.0 }
-        }
-
-
-        let CaptionChromeToggle = ButtonFlatterIcon {
+    let CaptionChromeToggle = ButtonFlatterIcon {
                 width: 36.0
                 height: 28.0
                 icon_walk: Walk {width: 16.0 height: 16.0}
@@ -49,32 +28,45 @@ script_mod! {
                     color: #xCBCBCB
                 }
             }
-    let State_bar = View {
-        width: Fill,
-        height: Fit,
-        align: VCenter
-        margin: Inset{ right: 5 }
-
-
-        search_btn := Button {
-            text: "打开文件夹",
-        }
-        all :=  Label {
-            text: "共: 0张",
-        }
-        Filler {}
-
-        slideshow_button := Button {
-            text: "幻灯片模式"
-        }
-    }
+    // 顶部命令栏：左侧面包屑标题 + 中间搜索框 + 右侧操作按钮。
+    // 参考 Windows 11 照片 / FastStone 的「工具栏」区：把原来散落的
+    // 打开/计数/幻灯片收进一条统一的 bar，视觉上更像现代图片管理器。
+    // 搜索框目前是纯外观占位（不接 filter_image_paths，那需要改配套函数）。
     let MenuBar = View {
         width: Fill,
-        height: Fit,
-        align: VCenter
-        margin: Inset{ left: 5 }
-        Filler> {}
-        State_bar {}
+        height: 52,
+        flow: Right,
+        align: VCenter,
+        padding: Inset{ left: 18.0, right: 14.0 }
+        show_bg: true,
+        draw_bg +: { color: #x202126 }
+
+        breadcrumb := Label {
+            text: "图片库",
+            margin: Inset{ right: 18.0 }
+            draw_text +: {
+                text_style +: { font_size: 14.0 }
+                color: #e8e9f0
+            }
+        }
+        search_placeholder := TextInputFlat {
+            width: Fill
+            height: Fit
+            empty_text: "搜索图片…"
+            margin: Inset{ right: 12.0 }
+        }
+        all := Label {
+            text: "共: 0张",
+            margin: Inset{ right: 10.0 }
+            draw_text +: { color: #9a9db0 }
+        }
+        search_btn := Button {
+            text: "打开文件夹",
+            margin: Inset{ right: 6.0 }
+        }
+        slideshow_button := Button {
+            text: "幻灯片"
+        }
     }
 
     // 扫描进度条：只在扫描期间显示，由 App 在 Event::Signal 中刷新。
@@ -84,18 +76,18 @@ script_mod! {
     //   Done     → 整个 ScanBar 隐藏
     let ScanBar = View {
         width: Fill,
-        height: Fit,
+        height: 40,
         flow: Right,
         align: VCenter,
         visible: false,
         show_bg: true,
-        draw_bg +: { color: #x1a1a1f }
-        padding: Inset{ left: 12.0, top: 6.0, right: 12.0, bottom: 6.0 }
+        draw_bg +: { color: #x24252d }
+        padding: Inset{ left: 18.0, top: 6.0, right: 14.0, bottom: 6.0 }
 
         scan_status := Label {
             text: "正在统计图片总数…",
             margin: Inset{ right: 8.0 }
-            draw_text +: { color: #c }
+            draw_text +: { color: #c8cbd8 }
         }
         Filler {}
         scan_progress := ProgressBar {
@@ -154,61 +146,77 @@ script_mod! {
         overlay := SlideshowOverlay {}
     }
 
-    // 侧边栏外壳：标题栏 + 文件树
-    let FileTreeSideBar = RoundedView {
+    // 侧边栏外壳：标题栏 + 文件树（文件夹视图）
+    let FileTreeSideBar = View {
         width: Fill, height: Fill
         flow: Down
+        show_bg: true,
+        draw_bg +: { color: #x1e1f25 }
         header := View {
-            width: Fill, height: Fit
-            padding: Inset{ left: 10.0, top: 8.0, right: 10.0, bottom: 6.0 }
+            width: Fill, height: 44
+            padding: Inset{ left: 16.0, top: 0.0, right: 12.0, bottom: 0.0 }
             flow: Right
             align: VCenter
+            show_bg: true,
+            draw_bg +: { color: #x202126 }
             title_label := Label {
-                text: "文件列表"
+                text: "文件夹"
                 draw_text +: {
-                    text_style +: { font_size: 11.0 }
-                    color: #c
+                    text_style +: { font_size: 13.0 }
+                    color: #d8dae4
                 }
             }
         }
         mod.widgets.FileTreePanel {}
     }
 
-    // ContentView：主内容区，包含 PageFlip
+    // ContentView：主内容区（PageFlip + 底部状态栏）
     let ContentView = View {
         width: Fill, height: Fill
+        flow: Down
         page_flip := PageFlip {
             width: Fill, height: Fill
             active_page: @image_browser
             image_browser := ImageBrowser {}
             slideshow := Slideshow {}
         }
+        // 底部状态栏：模仿 Windows 11 照片的状态栏，显示总数与视图提示。
+        status_bar := View {
+            width: Fill, height: 30
+            flow: Right
+            align: VCenter
+            padding: Inset{ left: 18.0, right: 14.0 }
+            show_bg: true,
+            draw_bg +: { color: #x202126 }
+            status_hint := Label {
+                text: "网格视图"
+                draw_text +: {
+                    text_style +: { font_size: 11.0 }
+                    color: #8a8d9e
+                }
+            }
+        }
     }
 
-    // 整个应用背景
-    let AppBody = RoundedView {
+    // 整个应用背景：去掉花哨的渐变圆，改成干净的深色纯色（现代照片管理器风格）。
+    let AppBody = View {
         width: Fill, height: Fill
         flow: Overlay
-        bg_scene := Vector {
-                        width: Fill, height: Fill
-                        viewbox: vec4(0 0 1400 900)
-                        Circle { cx: 200 cy: 180 r: 380 fill: scene_cyan }
-                        Circle { cx: 1180 cy: 200 r: 320 fill: scene_gold }
-                        Circle { cx: 700 cy: 680 r: 420 fill: scene_violet }
-                    }
+        show_bg: true,
+        draw_bg +: { color: #x181920 }
         split_view := Splitter {
             width: Fill, height: Fill
             axis: SplitterAxis.Horizontal
             align: SplitterAlign.FromA(0.0)
-            size: 3.0
+            size: 1.0
             min_vertical: 0.0
             min_horizontal: 0.0
             draw_bg +: {
-                color: #xff0000
-                color_hover: #xff0000
-                color_drag: #xff0000
-                border_radius: 1.5
-                splitter_pad: 1.5
+                color: #x343643
+                color_hover: #x4a4d5e
+                color_drag: #x5a7ac0
+                border_radius: 0.5
+                splitter_pad: 0.5
             }
             a: FileTreeSideBar {}
             b: ContentView {}

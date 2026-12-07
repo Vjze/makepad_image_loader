@@ -14,11 +14,11 @@ script_mod! {
     mod.widgets.ImageCardWidgetBase = #(ImageCardWidget::register_widget(vm))
     mod.widgets.ImageCardWidget = set_type_default() do mod.widgets.ImageCardWidgetBase{
         ..mod.widgets.RoundedView {
-            width: 260,
-            height: 300,
+            width: 200,
+            height: 236,
             flow: Down,
-            spacing: 6.0,
-            padding: 10.0,
+            spacing: 5.0,
+            padding: 8.0,
             show_bg: true,
 
             // 卡片底色 + 圆角 + 边框
@@ -37,8 +37,8 @@ script_mod! {
                         redraw: true
                         from: {all: Snap}
                         apply: {
-                            width: 260,
-                            height: 300,
+                            width: 200,
+                            height: 236,
                             draw_bg: {color: #2a2b36, border_color: #3a3b4a}
                         }
                     }
@@ -47,8 +47,8 @@ script_mod! {
                         redraw: true
                         from: {all: Forward {duration: 0.1}}
                         apply: {
-                            width: 280,
-                            height: 320,
+                            width: 214,
+                            height: 250,
                             draw_bg: {color: #343644, border_color: #5a7ac0}
                         }
                     }
