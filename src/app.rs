@@ -10,8 +10,8 @@ script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
 
-    let LEFT_ARROW = crate_resource("self://resources/left_arrow.svg");
-    let RIGHT_ARROW = crate_resource("self://resources/right_arrow.svg");
+    let LEFT_ARROW = crate_resource("self://src/resources/left_arrow.svg");
+    let RIGHT_ARROW = crate_resource("self://src/resources/right_arrow.svg");
     let ICON_FOLDER = crate_resource("self://src/resources/icon_folder.svg");
 
     let CaptionOpenFolder = ButtonFlatterIcon {
@@ -85,7 +85,7 @@ script_mod! {
         slideshow_button := ButtonFlatterIcon {
             width: 36, height: 36
             icon_walk: Walk{ width: 18.0 height: 18.0 }
-            draw_icon +: { svg: crate_resource("self://resources/icon_photos.svg") color: #xc4c4c8 }
+            draw_icon +: { svg: crate_resource("self://src/resources/icon_photos.svg") color: #xc4c4c8 }
         }
     }
 
@@ -185,7 +185,7 @@ script_mod! {
                 image := Image {
                     width: Fill,
                     height: Fill,
-                    fit: ImageFit.Smallest,
+                    fit: ImageFit.Stretch,
                 }
             }
             overlay := View {

@@ -70,7 +70,9 @@ script_mod! {
         image := Image {
             width: Fill,
             height: Fill,
-            fit: ImageFit.Smallest,
+            // 盒子即缩放容器；纹理的等比居中与缩放由 draw_bg.image_dim
+            // （期望显示尺寸）驱动，见 draw_walk 内的注释。
+            fit: ImageFit.Stretch,
         }
     }
 }
@@ -93,19 +95,29 @@ impl Widget for ZoomableView {
         let rect = cx.peek_walk_turtle(walk);
         self.last_rect = rect;
 
-        // 把旋转量写进 Image 的 draw_bg shader（Makepad 内置 aspect-correct 旋转）。
-        // image_dim_w/h 用像素尺寸，rotation 为角度；两者都为 0 时旋转不生效。
-        let image = self.image(cx, ids!(image));
-        if let Some((w, h)) = image.size_in_pixels(cx.cx)
-            && let Some(mut inner) = image.borrow_mut()
-        {
-            inner.draw_bg.image_dim_w = w as f32;
-            inner.draw_bg.image_dim_h = h as f32;
-            inner.draw_bg.rotation = self.drag_state.rotation as f32;
-        }
-
         let zoom = self.drag_state.zoom_level;
         let pan = self.drag_state.pan_offset;
+
+        // 把旋转量与显示尺寸写进 Image 的 draw_bg shader。
+        // 关键：image_dim 不是纹理原始尺寸，而是“纹理 contain-fit 进缩放后
+        // 视图矩形”的期望显示尺寸。shader（get_color_scale_pan）在
+        // image_dim > 0 时按 1:1 像素把纹理绘制在 quad 中心、四周 letterbox，
+        // 因此 image_dim 必须随缩放同步变化——写纹理原始尺寸会导致
+        // 放大 quad 时纹理纹丝不动（缩放失效）。
+        let image = self.image(cx, ids!(image));
+        if let Some((tw, th)) = image.size_in_pixels(cx.cx)
+            && tw > 0
+            && th > 0
+            && let Some(mut inner) = image.borrow_mut()
+        {
+            let (tw, th) = (tw as f64, th as f64);
+            let zw = rect.size.x * zoom;
+            let zh = rect.size.y * zoom;
+            let scale = (zw / tw).min(zh / th).max(0.0);
+            inner.draw_bg.image_dim_w = (tw * scale) as f32;
+            inner.draw_bg.image_dim_h = (th * scale) as f32;
+            inner.draw_bg.rotation = self.drag_state.rotation as f32;
+        }
 
         // 未缩放且未平移时，走默认布局，避免多余的开销。
         if (zoom - 1.0).abs() < 0.001 && pan.length() < 0.001 {
@@ -170,6 +182,31 @@ impl Widget for ZoomableView {
             }
         }
 
+        // Ctrl + 滚轮缩放：监听原始 Scroll 事件而不是 hit-test。
+        // hit-test 只覆盖 ZoomableView 的基础 rect；放大平移后图片会超出这个
+        // rect，此时命中测试失败、滚轮“失灵”。原始事件广播到所有组件，
+        // 在幻灯片页内任何位置按住 Ctrl 滚动都能缩放。
+        // 方向：Windows 滚轮向前 delta=+120，Makepad 取负 → scroll.y=-120，
+        // 即 scroll.y < 0（向前）= 放大。
+        if let Event::Scroll(se) = event
+            && in_slideshow
+            && se.modifiers.control
+            && se.scroll.y != 0.0
+        {
+            let scroll_delta = se.scroll.y;
+            let normalized = (scroll_delta.abs() / 200.0).clamp(0.005, 0.10);
+            let factor = if scroll_delta > 0.0 {
+                1.0 / (1.0 + normalized)
+            } else {
+                1.0 + normalized
+            };
+            if self.last_rect.contains(se.abs) {
+                self.anchor_zoom(cx, factor, se.abs);
+            } else {
+                self.adjust_zoom(cx, factor);
+            }
+        }
+
         // 使用 hit-test 统一处理桌面鼠标与移动端触屏（均映射为 Finger* 事件）。
         let area = self.view.area();
         match event.hits(cx, area) {
@@ -189,29 +226,12 @@ impl Widget for ZoomableView {
                 self.drag_state.pan_offset = self.drag_state.pan_start + delta;
                 self.redraw(cx);
             }
-            Hit::FingerUp(fe) if in_slideshow && self.drag_state.dragging => {
-                if fe.is_over {
-                    self.drag_state.dragging = false;
-                }
+            Hit::FingerUp(fe)
+                if in_slideshow && self.drag_state.dragging && fe.is_over =>
+            {
+                self.drag_state.dragging = false;
             }
-            Hit::FingerScroll(fse) if in_slideshow && fse.modifiers.control => {
-                // Ctrl + 滚轮缩放：向前（scroll.y < 0）放大，反之缩小。
-                // 不加 Ctrl 的滚轮不处理，交给胶片条 PortalList 横向浏览。
-                let scroll_delta = fse.scroll.y;
-                if scroll_delta != 0.0 {
-                    let normalized = (scroll_delta.abs() / 200.0).clamp(0.005, 0.06);
-                    let factor = if scroll_delta > 0.0 {
-                        1.0 / (1.0 + normalized)
-                    } else {
-                        1.0 + normalized
-                    };
-                    if self.last_rect.contains(fse.abs) {
-                        self.anchor_zoom(cx, factor, fse.abs);
-                    } else {
-                        self.adjust_zoom(cx, factor);
-                    }
-                }
-            }
+            // 不带 Ctrl 的滚轮不在这里处理：幻灯片页内交给胶片条浏览。
             _ => {}
         }
 

@@ -10,8 +10,13 @@ use crate::thumb::{
     rgba8_to_argb_u32, THUMB_MAX_DIM, THUMB_MAX_IN_FLIGHT, THUMB_MAX_TEXTURES,
 };
 
+/// 缩略图卡片描边：常规态暗灰，选中态亮紫。
+const IDLE_OUTLINE: Vec4f = Vec4f { x: 0.20, y: 0.20, z: 0.23, w: 1.0 };
+const SELECT_OUTLINE: Vec4f = Vec4f { x: 0.65, y: 0.55, z: 0.98, w: 1.0 };
+
 // ---------------------------------------------------------------------------
 // 幻灯片底部的缩略图胶片条：横向 PortalList 原生支持鼠标拖动平移；
+// 每个缩略图用 Card 包裹（描边卡片，选中态高亮描边），
 // 点击缩略图发 FilmStripPick action，App 据此切换当前图。
 // ---------------------------------------------------------------------------
 script_mod! {
@@ -20,22 +25,27 @@ script_mod! {
 
     mod.widgets.FilmThumbBase = #(FilmThumb::register_widget(vm))
     mod.widgets.FilmThumb = set_type_default() do mod.widgets.FilmThumbBase{
-        ..mod.widgets.RoundedView {
-            width: 60,
-            height: 60,
-            show_bg: true,
-            draw_bg +: {
-                color: #x00000000
-                border_size: 2.0
-                border_color: #x00000000
-                border_radius: 3.0
+        width: 72
+        height: 72
+        flow: Down
+        card := mod.widgets.Card {
+            width: Fill
+            height: Fill
+            appearance: Outlined
+            radius: 6.0
+            palette: mod.widgets.CardPalette {
+                outline: #x33333a
             }
-            thumb := Image {
-                width: 52,
-                height: 52,
-                margin: Inset{ left: 4.0 top: 4.0 right: 4.0 bottom: 4.0 }
-                fit: ImageFit.CropToFill,
-                draw_bg +: { border_radius: 2.0 }
+            media: View {
+                width: Fill
+                height: Fill
+                padding: Inset{ left: 3.0 top: 3.0 right: 3.0 bottom: 3.0 }
+                thumb := Image {
+                    width: Fill
+                    height: Fill
+                    fit: ImageFit.CropToFill
+                    draw_bg +: { border_radius: 3.0 }
+                }
             }
         }
     }
@@ -43,15 +53,15 @@ script_mod! {
     mod.widgets.FilmStripBase = #(FilmStrip::register_widget(vm))
     mod.widgets.FilmStrip = set_type_default() do mod.widgets.FilmStripBase{
         width: Fill,
-        height: 64,
+        height: 84,
         show_bg: true,
         draw_bg +: { color: #x0a0a0a }
         PortalList {
             width: Fill,
-            height: 64,
+            height: 84,
             flow: Right,
-            spacing: 4.0,
-            padding: Inset{ left: 16.0 right: 16.0 }
+            spacing: 6.0,
+            padding: Inset{ left: 12.0 right: 12.0 }
             FilmThumbItem := mod.widgets.FilmThumb {}
         }
     }
@@ -98,10 +108,20 @@ impl Widget for FilmStrip {
                     };
 
                     let thumb = list.item(cx, row_idx, live_id!(FilmThumbItem));
+                    let selected = Some(row_idx) == current;
+                    // 选中态直接改 Card 的描边色（Outlined 外观每次 draw
+                    // 都从 palette 读 outline，改完下一帧生效）。
+                    if let Some(mut card) = thumb.widget(cx, ids!(card)).borrow_mut::<Card>() {
+                        card.palette.outline = if selected {
+                            SELECT_OUTLINE
+                        } else {
+                            IDLE_OUTLINE
+                        };
+                    }
                     let mut do_set_tex = false;
                     if let Some(mut t) = thumb.borrow_mut::<FilmThumb>() {
                         t.image_index = row_idx;
-                        t.selected = Some(row_idx) == current;
+                        t.selected = selected;
                         if attach_tex.is_some() {
                             if t.last_thumb_idx != Some(row_idx) {
                                 t.last_thumb_idx = Some(row_idx);
@@ -146,6 +166,13 @@ impl Widget for FilmStrip {
     }
 
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
+        // Ctrl+滚轮是大图缩放的全局快捷键：胶片条不消费，
+        // 避免按住 Ctrl 滚动时缩放与大图滚动同时发生。
+        if let Event::Scroll(se) = event
+            && se.modifiers.control
+        {
+            return;
+        }
         self.view.handle_event(cx, event, scope);
         if let Event::Signal = event {
             self.apply_decoded_thumbs(cx, scope);
