@@ -7,6 +7,12 @@ pub struct OpenImage {
     pub image_index: usize,
 }
 
+/// 胶片条点击某张缩略图：切换幻灯片到该图（不重新进幻灯片页）。
+#[derive(Clone, Debug)]
+pub struct FilmStripPick {
+    pub image_index: usize,
+}
+
 // 后台线程解码缩略图的结果不走 action：它经共享状态队列回传，
 // 由 ImageGrid 在 `Event::Signal` 里 drain 消费（见 `scan.rs` 的 `ThumbMsg`）。
 // 失败也必须回传，否则 `thumb_in_flight` / `loaded_image_idxs`

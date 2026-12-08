@@ -2,9 +2,9 @@ use makepad_widgets::*;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::actions::{OpenImage, ScanTotal};
+use crate::actions::{FilmStripPick, OpenImage, ScanTotal};
 use crate::scan::{ScanPhase, Shared};
-use crate::state::{LibraryView, State};
+use crate::state::{AppPage, State};
 
 script_mod! {
     use mod.prelude.widgets.*
@@ -12,15 +12,9 @@ script_mod! {
 
     let LEFT_ARROW = crate_resource("self://resources/left_arrow.svg");
     let RIGHT_ARROW = crate_resource("self://resources/right_arrow.svg");
-    let ICON_PHOTO = crate_resource("self://src/resources/icon_photos.svg");
-    let ICON_SEARCH = crate_resource("self://src/resources/looking_glass.svg");
-    let ICON_MAP = crate_resource("self://src/resources/icon_map.svg");
-    let ICON_ALBUMS = crate_resource("self://src/resources/icon_albums.svg");
-    let ICON_FAVORITES = crate_resource("self://src/resources/icon_favorites.svg");
-    let ICON_ARCHIVE = crate_resource("self://src/resources/icon_archive.svg");
-    let ICON_UPLOAD = crate_resource("self://src/resources/icon_upload.svg");
+    let ICON_FOLDER = crate_resource("self://src/resources/icon_folder.svg");
 
-    let CaptionChromeToggle = ButtonFlatterIcon {
+    let CaptionOpenFolder = ButtonFlatterIcon {
         width: 36.0
         height: 28.0
         icon_walk: Walk {width: 16.0 height: 16.0}
@@ -31,138 +25,104 @@ script_mod! {
             border_radius: 4.0
         }
         draw_icon +: {
-            svg: crate_resource("self://src/resources/icon_sidebar_toggle.svg")
+            svg: ICON_FOLDER
             color: #x9a9a9e
         }
     }
 
-    // Immich 侧栏导航项：图标 + 文字，左侧紫色指示条表示当前选中。
-    let NavIndicator = RoundedView {
-        width: 3, height: 20
-        margin: Inset{ left: 8.0, right: 10.0 }
+    // ── 首页：居中占位文字 ──────────────────────────────────────────────
+    let HomePage = SolidView {
+        width: Fill, height: Fill
+        flow: Down
+        align: Align{x: 0.5 y: 0.0}
         show_bg: true,
-        visible: false,
-        draw_bg +: { color: #x7c5cff border_radius: 1.5 }
+        draw_bg +: { color: #x000000 }
+        Filler {}
+        home_title := Label {
+            text: "图片库"
+            draw_text +: {
+                text_style +: { font_size: 36.0 }
+                color: #xf0f0f4
+            }
+        }
+        home_hint := Label {
+            text: "点击左上角「打开文件夹」开始浏览"
+            margin: Inset{ top: 16.0 }
+            draw_text +: {
+                text_style +: { font_size: 14.0 }
+                color: #x77777e
+            }
+        }
+        Filler {}
     }
 
-    let NavItem = ButtonFlatter {
-        width: Fill, height: 38
-        flow: Right
-        align: VCenter
-        margin: Inset{ left: 24.0 }
-        padding: Inset{ left: 0.0, right: 12.0 }
-        spacing: 14.0
-        icon_walk: Walk{ width: 19.0 height: 19.0 }
-        draw_bg +: {
-            color: #x00000000
-            color_hover: #x252525
-            color_down: #x2d2d2d
-            border_radius: 6.0
-        }
-        draw_text +: {
-            text_style +: { font_size: 13.0 }
-            color: #xadadb0
-            color_hover: #xf2f2f4
-        }
-        draw_icon +: { color: #xa8a8ae }
-    }
-
-    // 顶部工具条：Immich 的居中长搜索框 + 右侧图标按钮。
-    let Toolbar = SolidView {
+    // ── 缩略图页：轻量工具条 + 扫描状态栏 + 网格 ────────────────────────
+    let GalleryToolbar = SolidView {
         width: Fill,
-        height: 64,
+        height: 48,
         flow: Right,
         align: VCenter,
-        padding: Inset{ left: 24.0, right: 20.0 }
+        padding: Inset{ left: 20.0, right: 16.0 }
         show_bg: true,
         draw_bg +: { color: #x121212 }
 
+        gallery_title := Label {
+            text: "图片库"
+            draw_text +: {
+                text_style +: { font_size: 14.0 }
+                color: #xe8e8ec
+            }
+        }
         all := Label {
-            text: "Photos"
-            margin: Inset{ right: 12.0 }
+            text: "0 张"
+            margin: Inset{ left: 12.0 }
             draw_text +: {
                 text_style +: { font_size: 12.0 }
                 color: #x8e8e94
             }
         }
         Filler {}
-        search_placeholder := TextInputFlat {
-            width: 240,
-            height: 38,
-            empty_text: "Search your photos"
-        }
-        Filler {}
-        search_btn := ButtonFlatterIcon {
-            width: 40, height: 40
-            margin: Inset{ left: 8.0 }
-            icon_walk: Walk{ width: 20.0 height: 20.0 }
-            draw_icon +: { svg: ICON_UPLOAD color: #xc4c4c8 }
-        }
         slideshow_button := ButtonFlatterIcon {
-            width: 40, height: 40
-            margin: Inset{ left: 4.0 }
-            icon_walk: Walk{ width: 19.0 height: 19.0 }
-            draw_icon +: { svg: ICON_PHOTO color: #xc4c4c8 }
-        }
-        avatar := RoundedView {
-            width: 30, height: 30
-            margin: Inset{ left: 12.0 }
-            show_bg: true,
-            draw_bg +: { color: #x7c5cff border_radius: 15.0 }
+            width: 36, height: 36
+            icon_walk: Walk{ width: 18.0 height: 18.0 }
+            draw_icon +: { svg: crate_resource("self://resources/icon_photos.svg") color: #xc4c4c8 }
         }
     }
 
-    // 扫描进度条：三状态对应不确定态 / 确定态 / 隐藏。
+    // 扫描进度状态栏：扫描中显示，完成后隐藏。
     let ScanBar = SolidView {
         width: Fill,
-        height: 40,
+        height: 34,
         flow: Right,
         align: VCenter,
         visible: false,
         show_bg: true,
         draw_bg +: { color: #x1b1b1b }
-        padding: Inset{ left: 24.0, top: 6.0, right: 20.0, bottom: 6.0 }
+        padding: Inset{ left: 20.0, right: 16.0 }
 
         scan_status := Label {
             text: "正在统计图片总数…"
-            margin: Inset{ right: 8.0 }
+            margin: Inset{ right: 12.0 }
             draw_text +: { color: #xc8cbd8 }
         }
         Filler {}
         scan_progress := ProgressBar {
             width: 220,
-            height: 16,
+            height: 14,
             show_percent: true,
             value: -1.0,
         }
     }
 
-    let ImageBrowser = View {
-        width: Fill,
-        height: Fill,
-        flow: Down,
-        Toolbar {}
+    let Gallery = View {
+        width: Fill, height: Fill
+        flow: Down
+        GalleryToolbar {}
         scan_bar := ScanBar {}
         mod.widgets.ImageGrid {}
     }
 
-    // Albums 页：把本地文件夹树当作 Immich 的相册列表。
-    let AlbumsView = SolidView {
-        width: Fill, height: Fill
-        flow: Down
-        show_bg: true,
-        draw_bg +: { color: #x000000 }
-        albums_title := Label {
-            text: "Albums"
-            margin: Inset{ left: 24.0, top: 20.0, bottom: 12.0 }
-            draw_text +: {
-                text_style +: { font_size: 22.0 }
-                color: #f0f0f2
-            }
-        }
-        mod.widgets.FileTreePanel {}
-    }
-
+    // ── 幻灯片：顶部操作条 + 大图 + 底部胶片条 ──────────────────────────
     let SlideshowNavigateButton = Button {
         width: 50,
         height: Fill,
@@ -188,7 +148,6 @@ script_mod! {
         }
     }
 
-    // Immich 单图视图：顶部操作条 + 大图 + 左右翻页热区。
     let Slideshow = SolidView {
         width: Fill, height: Fill
         flow: Down
@@ -196,7 +155,7 @@ script_mod! {
         draw_bg +: { color: #x000000 }
 
         photo_toolbar := SolidView {
-            width: Fill, height: 56
+            width: Fill, height: 48
             flow: Right, align: VCenter
             padding: Inset{ left: 16.0, right: 16.0 }
             show_bg: true,
@@ -210,8 +169,13 @@ script_mod! {
                 }
             }
             Filler {}
-            fav_button := PhotoToolButton { text: "♡" }
-            archive_button := PhotoToolButton { text: "归档" }
+            rotate_hint := Label {
+                text: "Ctrl+滚轮缩放 · Ctrl+←/→ 旋转 · 双击缩放 · 拖动平移"
+                draw_text +: {
+                    text_style +: { font_size: 10.0 }
+                    color: #x6e6e74
+                }
+            }
         }
 
         photo_stage := View {
@@ -237,124 +201,17 @@ script_mod! {
                 }
             }
         }
-    }
 
-    // Immich 左侧导航栏：顶部 logo + 两组导航 + 底部存储信息。
-    let FileTreeSideBar = SolidView {
-        width: Fill, height: Fill
-        flow: Down
-        show_bg: true,
-        draw_bg +: { color: #x151515 }
-
-        brand := View {
-            width: Fill, height: 64
-            flow: Right, align: VCenter
-            padding: Inset{ left: 22.0, right: 16.0 }
-            brand_mark := RoundedView {
-                width: 22, height: 22
-                show_bg: true,
-                draw_bg +: { color: #x7c5cff border_radius: 11.0 }
-                margin: Inset{ right: 12.0 }
-            }
-            brand_label := Label {
-                text: "immich"
-                draw_text +: {
-                    text_style +: { font_size: 18.0 }
-                    color: #xf2f2f5
-                }
-            }
-        }
-
-        nav_photos_row := View {
-            width: Fill, height: 38
-            flow: Right, align: VCenter
-            indicator_photos := NavIndicator {}
-            nav_photos := NavItem {
-                text: "Photos"
-                draw_icon +: { svg: ICON_PHOTO }
-            }
-        }
-        nav_search_row := View {
-            width: Fill, height: 38
-            flow: Right, align: VCenter
-            indicator_search := NavIndicator {}
-            nav_search := NavItem {
-                text: "Search"
-                draw_icon +: { svg: ICON_SEARCH }
-            }
-        }
-        nav_map_row := View {
-            width: Fill, height: 38
-            flow: Right, align: VCenter
-            indicator_map := NavIndicator {}
-            nav_map := NavItem {
-                text: "Map"
-                draw_icon +: { svg: ICON_MAP }
-            }
-        }
-
-        section_library := Label {
-            text: "LIBRARY"
-            margin: Inset{ left: 24.0, top: 24.0, bottom: 8.0 }
+        film_hint := Label {
+            height: 20,
+            text: "缩略图 · 左右拖动浏览 · 点击跳转",
             draw_text +: {
                 text_style +: { font_size: 10.0 }
-                color: #x6e6e74
+                color: #x77777e
             }
+            margin: Inset{ left: 16.0 }
         }
-        nav_albums_row := View {
-            width: Fill, height: 38
-            flow: Right, align: VCenter
-            indicator_albums := NavIndicator {}
-            nav_albums := NavItem {
-                text: "Albums"
-                draw_icon +: { svg: ICON_ALBUMS }
-            }
-        }
-        nav_favorites_row := View {
-            width: Fill, height: 38
-            flow: Right, align: VCenter
-            indicator_favorites := NavIndicator {}
-            nav_favorites := NavItem {
-                text: "Favorites"
-                draw_icon +: { svg: ICON_FAVORITES }
-            }
-        }
-        nav_archive_row := View {
-            width: Fill, height: 38
-            flow: Right, align: VCenter
-            indicator_archive := NavIndicator {}
-            nav_archive := NavItem {
-                text: "Archive"
-                draw_icon +: { svg: ICON_ARCHIVE }
-            }
-        }
-
-        Filler {}
-
-        storage := View {
-            width: Fill, height: 92
-            flow: Down
-            padding: Inset{ left: 22.0, right: 22.0, top: 12.0 }
-            storage_title := Label {
-                text: "Storage"
-                draw_text +: {
-                    text_style +: { font_size: 12.0 }
-                    color: #x9a9aa0
-                }
-            }
-            storage_progress := ProgressBar {
-                width: Fill, height: 6
-                value: 0.0
-                margin: Inset{ top: 10.0, bottom: 8.0 }
-            }
-            storage_label := Label {
-                text: "0 photos · local library"
-                draw_text +: {
-                    text_style +: { font_size: 10.0 }
-                    color: #x6e6e74
-                }
-            }
-        }
+        mod.widgets.FilmStrip {}
     }
 
     let ContentView = View {
@@ -362,37 +219,21 @@ script_mod! {
         flow: Down
         page_flip := PageFlip {
             width: Fill, height: Fill
-            active_page: @image_browser
-            image_browser := ImageBrowser {}
-            albums_view := AlbumsView {}
+            active_page: @home_page
+            home_page := HomePage {}
+            gallery := Gallery {}
             slideshow := Slideshow {}
         }
     }
 
-    // Immich 是纯黑底：去掉旧版的三团渐变光晕。
     let AppBody = SolidView {
         width: Fill, height: Fill
         flow: Overlay
         show_bg: true,
         draw_bg +: { color: #x000000 }
-
-        split_view := Splitter {
-            width: Fill, height: Fill
-            axis: SplitterAxis.Horizontal
-            align: SplitterAlign.FromA(0.0)
-            size: 1.0
-            min_vertical: 0.0
-            min_horizontal: 0.0
-            draw_bg +: {
-                color: #x252525
-                color_hover: #x3a3a3a
-                color_drag: #x7c5cff
-                border_radius: 0.5
-                splitter_pad: 0.5
-            }
-            a: FileTreeSideBar {}
-            b: ContentView {}
-        }
+        ContentView {}
+        // Tooltip 层必须是窗口最后一个 child，浮在所有内容之上。
+        tips := TipLayer {}
     }
 
     let MolyDesktopButton = DesktopButton {
@@ -415,7 +256,7 @@ script_mod! {
                         flow: Right
                         align: Align {x: 0.0 y: 0.5}
                         margin: Inset {left: 8.0 top: 0.0}
-                        filetree_btn := CaptionChromeToggle {}
+                        open_folder_btn := CaptionOpenFolder {}
                     }
                     caption_label := View {
                         width: Fill
@@ -436,7 +277,7 @@ script_mod! {
                     }
                 }
                 window.inner_size: vec2(1280, 768)
-                window.title: "Immich"
+                window.title: "图片库"
                 body: AppBody {}
             }
         }
@@ -464,20 +305,16 @@ impl App {
 
         self.state.shared = Arc::new(Shared::default());
         self.state.image_paths.clear();
-        self.state.filtered_image_idxs.clear();
-        self.state.grid_items.clear();
-        self.state.image_dates.clear();
+        self.state.image_meta.clear();
+        self.state.rows.clear();
         self.state.loaded_image_idxs.clear();
         self.state.thumb_textures.clear();
         self.state.thumb_order.clear();
         self.state.thumb_in_flight.clear();
         self.state.failed_image_idxs.clear();
-        self.state.favorites.clear();
-        self.state.archived.clear();
-        self.state.file_tree_data = None;
         self.state.current_image_idx = None;
-        self.state.current_image_orig_idx = None;
         self.state.scan_total = 0;
+        self.state.scan_finished = false;
 
         self.set_phase(cx, ScanPhase::Start);
 
@@ -491,7 +328,7 @@ impl App {
     fn set_phase(&mut self, cx: &mut Cx, phase: ScanPhase) {
         self.state.phase = phase;
         let enabled = phase.allows_open_folder();
-        self.ui.button(cx, ids!(search_btn)).set_enabled(cx, enabled);
+        self.ui.button(cx, ids!(open_folder_btn)).set_enabled(cx, enabled);
         match phase {
             ScanPhase::Start => {
                 self.ui.view(cx, ids!(scan_bar)).set_visible(cx, true);
@@ -516,25 +353,34 @@ impl App {
         let ratio = if total == 0 { 0.0 } else { found as f64 / total as f64 };
         self.ui.progress_bar(cx, ids!(scan_progress)).set_value(cx, ratio);
         let current = self.state.shared.scan.lock().unwrap().current.clone();
-        let short: String = current.chars().take(32).collect();
-        self.ui.label(cx, ids!(scan_status)).set_text(cx, &format!("扫描中 {}/{} · {}", found, total, short));
+        let short: String = current.chars().take(24).collect();
+        self.ui
+            .label(cx, ids!(scan_status))
+            .set_text(cx, &format!("正在加载 {}/{} · {}", found, total, short));
     }
 
     fn maybe_finish(&mut self, cx: &mut Cx) -> bool {
         if self.state.phase != ScanPhase::Scanning {
             return false;
         }
+        if !self.state.scan_finished {
+            return false;
+        }
         if self.state.image_paths.len() < self.state.scan_total {
             return false;
         }
-        if self.state.file_tree_data.is_none() {
-            return false;
-        }
-        self.set_phase(cx, ScanPhase::Done);
-        self.state.rebuild_image_dates();
-        let query = self.state.search_query.clone();
-        self.filter_image_paths(cx, &query);
+        self.finish_to_gallery(cx);
         true
+    }
+
+    /// 扫描收尾：关掉状态栏 + 一次性读元数据 + 关闭首页 + 显示缩略图页。
+    fn finish_to_gallery(&mut self, cx: &mut Cx) {
+        self.set_phase(cx, ScanPhase::Done);
+        self.state.rebuild_image_meta();
+        let cols = self.state.max_images_per_row;
+        self.state.rebuild_rows(cols);
+        self.refresh_count(cx);
+        self.set_page(cx, AppPage::Gallery);
     }
 
     fn handle_scan_batch(&mut self, cx: &mut Cx) {
@@ -548,11 +394,9 @@ impl App {
             }
             changed = true;
         }
-        if let Some(tree) = batch.tree {
-            self.state.file_tree_data = Some(tree);
-            self.state.file_tree_open = true;
-            let splitter = self.ui.splitter(cx, ids!(split_view));
-            splitter.set_align(cx, SplitterAlign::FromA(240.0));
+        // 完成标志持久化：action 与 signal 到达顺序不定，先到的先存。
+        if batch.finished {
+            self.state.scan_finished = true;
             changed = true;
         }
         if changed && self.state.phase == ScanPhase::Scanning {
@@ -561,133 +405,50 @@ impl App {
         if self.maybe_finish(cx) {
             changed = true;
         }
-        self.ui.button(cx, ids!(search_btn)).set_enabled(cx, self.state.phase.allows_open_folder());
+        self.ui
+            .button(cx, ids!(open_folder_btn))
+            .set_enabled(cx, self.state.phase.allows_open_folder());
         if changed {
             self.ui.redraw(cx);
         }
     }
 
-    /// 搜索过滤：重建过滤索引 + 日期分组，并更新计数与存储信息。
-    pub fn filter_image_paths(&mut self, cx: &mut Cx, query: &str) {
-        self.state.search_query = query.to_string();
-        let cols = self.state.max_images_per_row;
-        self.state.rebuild_filtered(query, cols);
-        self.refresh_count(cx);
-        self.ui.redraw(cx);
-    }
-
-    /// 顶部计数 + 侧栏存储条。
     fn refresh_count(&mut self, cx: &mut Cx) {
-        let shown = self.state.num_images();
         let total = self.state.image_paths.len();
-        let query = self.state.search_query.trim();
-        let text = if !query.is_empty() {
-            format!("{} / {}", shown, total)
-        } else {
-            match self.state.view {
-                LibraryView::Favorites => format!("Favorites · {}", shown),
-                LibraryView::Archive => format!("Archive · {}", shown),
-                LibraryView::Albums => format!("Albums · {}", shown),
-                _ => format!("{} photos", total),
-            }
-        };
-        self.ui.label(cx, ids!(all)).set_text(cx, &text);
-        self.ui
-            .label(cx, ids!(storage_label))
-            .set_text(cx, &format!("{} photos · local library", total));
-        let ratio = if total == 0 { 0.0 } else { shown as f64 / total as f64 };
-        self.ui.progress_bar(cx, ids!(storage_progress)).set_value(cx, ratio);
+        self.ui.label(cx, ids!(all)).set_text(cx, &format!("{} 张", total));
     }
 
-    /// 导航切换：真实内容切换 + 指示条高亮。
-    fn set_view(&mut self, cx: &mut Cx, view: LibraryView) {
-        self.state.view = view;
-        let page = if view == LibraryView::Albums {
-            live_id!(albums_view)
-        } else {
-            live_id!(image_browser)
+    fn set_page(&mut self, cx: &mut Cx, page: AppPage) {
+        self.state.page = page;
+        let page_id = match page {
+            AppPage::Home => live_id!(home_page),
+            AppPage::Gallery => live_id!(gallery),
+            AppPage::Slideshow => live_id!(slideshow),
         };
-        self.ui.page_flip(cx, ids!(page_flip)).set_active_page(cx, page);
-        let query = self.state.search_query.clone();
-        let cols = self.state.max_images_per_row;
-        self.state.rebuild_filtered(&query, cols);
-        self.refresh_count(cx);
-        self.refresh_nav(cx);
-        self.ui.redraw(cx);
-    }
-
-    /// 左侧五个紫色指示条，当前视图亮起。
-    fn refresh_nav(&mut self, cx: &mut Cx) {
-        let v = self.state.view;
-        let pairs = [
-            (ids!(indicator_photos), v == LibraryView::Photos),
-            (ids!(indicator_search), v == LibraryView::Search),
-            (ids!(indicator_map), v == LibraryView::Search),
-            (ids!(indicator_albums), v == LibraryView::Albums),
-            (ids!(indicator_favorites), v == LibraryView::Favorites),
-            (ids!(indicator_archive), v == LibraryView::Archive),
-        ];
-        for (id, on) in pairs {
-            self.ui.view(cx, id).set_visible(cx, on);
-        }
-    }
-
-    /// 在当前大图上切换收藏（Immich 的心形按钮）。
-    fn toggle_favorite(&mut self, cx: &mut Cx) {
-        let Some(image_idx) = self.state.current_image_orig_idx else {
-            return;
-        };
-        if !self.state.favorites.remove(&image_idx) {
-            self.state.favorites.insert(image_idx);
-        }
-        let on = self.state.favorites.contains(&image_idx);
-        self.ui.button(cx, ids!(fav_button)).set_text(cx, if on { "♥" } else { "♡" });
-        let query = self.state.search_query.clone();
-        let cols = self.state.max_images_per_row;
-        self.state.rebuild_filtered(&query, cols);
-        self.refresh_count(cx);
-        self.ui.redraw(cx);
-    }
-
-    /// 归档 / 取消归档：归档后从 Photos、Favorites 中隐藏，只在 Archive 出现。
-    fn toggle_archive(&mut self, cx: &mut Cx) {
-        let Some(image_idx) = self.state.current_image_orig_idx else {
-            return;
-        };
-        if !self.state.archived.remove(&image_idx) {
-            self.state.archived.insert(image_idx);
-        }
-        let on = self.state.archived.contains(&image_idx);
-        self.ui.button(cx, ids!(archive_button)).set_text(cx, if on { "取归档" } else { "归档" });
-        let query = self.state.search_query.clone();
-        let cols = self.state.max_images_per_row;
-        self.state.rebuild_filtered(&query, cols);
-        self.refresh_count(cx);
+        self.ui.page_flip(cx, ids!(page_flip)).set_active_page(cx, page_id);
+        self.state.in_slideshow = page == AppPage::Slideshow;
         self.ui.redraw(cx);
     }
 
     fn open_slideshow(&mut self, cx: &mut Cx) {
-        self.state.in_slideshow = true;
-        if self.state.current_image_idx.is_none() && !self.state.filtered_image_idxs.is_empty() {
+        if self.state.image_paths.is_empty() {
+            return;
+        }
+        if self.state.current_image_idx.is_none() {
             self.set_current_image(cx, Some(0));
         }
-        self.ui.page_flip(cx, ids!(page_flip)).set_active_page(cx, live_id!(slideshow));
+        self.set_page(cx, AppPage::Slideshow);
         self.refresh_photo_actions(cx);
     }
 
     fn close_slideshow(&mut self, cx: &mut Cx) {
-        self.state.in_slideshow = false;
-        self.ui.page_flip(cx, ids!(page_flip)).set_active_page(cx, live_id!(image_browser));
-        self.ui.redraw(cx);
+        self.set_page(cx, AppPage::Gallery);
     }
 
     fn refresh_photo_actions(&mut self, cx: &mut Cx) {
-        let idx = self.state.current_image_orig_idx;
-        let fav = idx.is_some_and(|i| self.state.favorites.contains(&i));
-        let archived = idx.is_some_and(|i| self.state.archived.contains(&i));
-        self.ui.button(cx, ids!(fav_button)).set_text(cx, if fav { "♥" } else { "♡" });
-        self.ui.button(cx, ids!(archive_button)).set_text(cx, if archived { "取归档" } else { "归档" });
-        let name = idx
+        let name = self
+            .state
+            .current_image_idx
             .and_then(|i| self.state.image_paths.get(i))
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str())
@@ -696,25 +457,24 @@ impl App {
     }
 
     fn navigate_left(&mut self, cx: &mut Cx) {
-        if let Some(image_idx) = self.state.current_image_idx.filter(|&idx| idx > 0) {
-            self.set_current_image(cx, Some(image_idx - 1));
+        if let Some(idx) = self.state.current_image_idx.filter(|&i| i > 0) {
+            self.set_current_image(cx, Some(idx - 1));
         }
     }
 
     fn navigate_right(&mut self, cx: &mut Cx) {
-        if let Some(image_idx) = self
+        if let Some(idx) = self
             .state
             .current_image_idx
-            .filter(|image_idx| image_idx + 1 < self.state.num_images())
+            .filter(|&i| i + 1 < self.state.num_images())
         {
-            self.set_current_image(cx, Some(image_idx + 1));
+            self.set_current_image(cx, Some(idx + 1));
         }
     }
 
     fn set_current_image(&mut self, cx: &mut Cx, image_idx: Option<usize>) {
         self.state.current_image_idx = image_idx;
-        self.state.current_image_orig_idx = image_idx
-            .and_then(|i| self.state.filtered_image_idxs.get(i).copied());
+        self.state.rotation = 0.0;
         if let Some(mut zv) = self
             .ui
             .widget(cx, ids!(slideshow.image_view))
@@ -723,10 +483,7 @@ impl App {
             zv.reset_zoom(cx);
         }
         let image = self.ui.image(cx, ids!(slideshow.image_view.image));
-        let target = self
-            .state
-            .current_image_orig_idx
-            .and_then(|i| self.state.image_paths.get(i));
+        let target = image_idx.and_then(|i| self.state.image_paths.get(i));
         if let Some(image_path) = target {
             let _ = image.load_image_file_by_path_async(cx, image_path);
         } else {
@@ -740,21 +497,8 @@ impl App {
         if target_idx >= self.state.image_paths.len() {
             return;
         }
-        if let Some(pos) = self
-            .state
-            .filtered_image_idxs
-            .iter()
-            .position(|&i| i == target_idx)
-        {
-            self.set_current_image(cx, Some(pos));
-        } else {
-            self.state.current_image_idx = None;
-            self.state.current_image_orig_idx = Some(target_idx);
-            let image = self.ui.image(cx, ids!(slideshow.image_view.image));
-            let _ = image.load_image_file_by_path_async(cx, &self.state.image_paths[target_idx]);
-            self.refresh_photo_actions(cx);
-        }
-        self.open_slideshow(cx);
+        self.set_current_image(cx, Some(target_idx));
+        self.set_page(cx, AppPage::Slideshow);
     }
 }
 
@@ -777,8 +521,6 @@ impl AppMain for App {
             if std::env::var("MAKEPAD_TWEAKER").as_deref() == Ok("1") {
                 makepad_widgets_tweaker::tweaker::set_tweak_on(cx, true);
             }
-            // 初始视图（Photos）的选中指示条也要亮起。
-            self.refresh_nav(cx);
         }
         if std::env::var_os("MAKEPAD_FOLDER").is_some() && matches!(event, Event::Draw(_)) {
             self.handle_scan_batch(cx);
@@ -786,9 +528,14 @@ impl AppMain for App {
         self.match_event(cx, event);
         if let Event::KeyDown(ke) = event {
             match ke.key_code {
-                KeyCode::Escape => self.close_slideshow(cx),
-                KeyCode::ArrowLeft if self.state.in_slideshow => self.navigate_left(cx),
-                KeyCode::ArrowRight if self.state.in_slideshow => self.navigate_right(cx),
+                KeyCode::Escape if self.state.in_slideshow => self.close_slideshow(cx),
+                // 裸方向键翻页；Ctrl+方向键交给 ZoomableView 旋转。
+                KeyCode::ArrowLeft if self.state.in_slideshow && !ke.modifiers.control => {
+                    self.navigate_left(cx)
+                }
+                KeyCode::ArrowRight if self.state.in_slideshow && !ke.modifiers.control => {
+                    self.navigate_right(cx)
+                }
                 #[cfg(feature = "tweaker")]
                 KeyCode::F9 if !ke.is_repeat => {
                     let on = !makepad_widgets_tweaker::tweaker::tweak_is_on();
@@ -800,8 +547,8 @@ impl AppMain for App {
         if let Event::WindowDragQuery(dq) = event {
             let main_window = self.ui.window(cx, ids!(main_window));
             if Some(dq.window_id) == main_window.window_id() {
-                let sidebar_rect = self.ui.button(cx, ids!(filetree_btn)).area().rect(cx);
-                if sidebar_rect.contains(dq.abs) {
+                let btn_rect = self.ui.button(cx, ids!(open_folder_btn)).area().rect(cx);
+                if btn_rect.contains(dq.abs) {
                     dq.response.set(WindowDragQueryResponse::Client);
                     cx.set_cursor(MouseCursor::Default);
                 }
@@ -822,79 +569,38 @@ impl MatchEvent for App {
             if let Some(total) = action.downcast_ref::<ScanTotal>() {
                 self.state.scan_total = total.total;
                 if total.total == 0 {
-                    self.set_phase(cx, ScanPhase::Done);
+                    self.finish_to_gallery(cx);
                 } else {
                     self.set_phase(cx, ScanPhase::Scanning);
+                    self.maybe_finish(cx);
                 }
-                self.maybe_finish(cx);
             }
-            if let Some(wa) = action.downcast_ref::<WidgetAction>()
-                && let Some(open) = wa.action.downcast_ref::<OpenImage>()
-            {
-                self.handle_open_image(cx, open.image_index);
+            if let Some(wa) = action.downcast_ref::<WidgetAction>() {
+                if let Some(open) = wa.action.downcast_ref::<OpenImage>() {
+                    self.handle_open_image(cx, open.image_index);
+                }
+                if let Some(pick) = wa.action.downcast_ref::<FilmStripPick>() {
+                    self.set_current_image(cx, Some(pick.image_index));
+                }
             }
         }
 
-        if let Some(query) = self.ui.text_input(cx, ids!(search_placeholder)).changed(actions) {
-            self.filter_image_paths(cx, &query);
-        }
-
-        if self.ui.button(cx, ids!(search_btn)).clicked(actions) {
+        if self.ui.button(cx, ids!(open_folder_btn)).clicked(actions) {
             self.load_image_paths(cx);
         }
         if self.ui.button(cx, ids!(slideshow_button)).clicked(actions) {
             self.open_slideshow(cx);
         }
 
-        // 左侧导航
-        if self.ui.button(cx, ids!(nav_photos)).clicked(actions) {
-            self.set_view(cx, LibraryView::Photos);
-        }
-        if self.ui.button(cx, ids!(nav_search)).clicked(actions) {
-            self.set_view(cx, LibraryView::Search);
-        }
-        if self.ui.button(cx, ids!(nav_map)).clicked(actions) {
-            // 本地图库没有 GPS 元数据，Map 视图与 Search 共用照片网格。
-            self.set_view(cx, LibraryView::Search);
-        }
-        if self.ui.button(cx, ids!(nav_albums)).clicked(actions) {
-            self.set_view(cx, LibraryView::Albums);
-        }
-        if self.ui.button(cx, ids!(nav_favorites)).clicked(actions) {
-            self.set_view(cx, LibraryView::Favorites);
-        }
-        if self.ui.button(cx, ids!(nav_archive)).clicked(actions) {
-            self.set_view(cx, LibraryView::Archive);
-        }
-
         // 单图视图操作
         if self.ui.button(cx, ids!(photo_back_btn)).clicked(actions) {
             self.close_slideshow(cx);
-        }
-        if self.ui.button(cx, ids!(fav_button)).clicked(actions) {
-            self.toggle_favorite(cx);
-        }
-        if self.ui.button(cx, ids!(archive_button)).clicked(actions) {
-            self.toggle_archive(cx);
         }
         if self.ui.button(cx, ids!(navigate_left)).clicked(actions) {
             self.navigate_left(cx);
         }
         if self.ui.button(cx, ids!(navigate_right)).clicked(actions) {
             self.navigate_right(cx);
-        }
-
-        if self.ui.button(cx, ids!(filetree_btn)).clicked(actions)
-            && self.state.file_tree_data.is_some()
-        {
-            self.state.file_tree_open = !self.state.file_tree_open;
-            let align = if self.state.file_tree_open {
-                SplitterAlign::FromA(240.0)
-            } else {
-                SplitterAlign::FromA(0.0)
-            };
-            self.ui.splitter(cx, ids!(split_view)).set_align(cx, align);
-            self.ui.redraw(cx);
         }
     }
 }

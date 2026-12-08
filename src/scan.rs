@@ -34,7 +34,6 @@ use makepad_widgets::makepad_platform::thread::{Class, SignalToUI};
 use makepad_widgets::Cx;
 
 use crate::actions::ScanTotal;
-use crate::tree::FileTreeData;
 
 // ---------------------------------------------------------------------------
 // 三状态
@@ -72,8 +71,8 @@ pub struct ScanData {
     pub visited: usize,
     /// 当前正在处理的目录项名。
     pub current: String,
-    /// 扫描结束时的完整目录树（侧栏用）。
-    pub tree: Option<FileTreeData>,
+    /// 后台扫描是否已跑完（写图片增量之后置位）。
+    pub finished: bool,
 }
 
 /// UI 一次取走的扫描增量。
@@ -82,7 +81,7 @@ pub struct ScanBatch {
     pub items: Vec<(usize, PathBuf)>,
     pub visited: usize,
     pub current: String,
-    pub tree: Option<FileTreeData>,
+    pub finished: bool,
 }
 
 /// 缩略图解码结果。
@@ -139,9 +138,9 @@ impl Shared {
         data.current = current.to_string();
     }
 
-    /// 扫描结束：写入目录树并叫醒 UI。
-    pub fn finish(&self, tree: FileTreeData) {
-        self.scan.lock().unwrap().tree = Some(tree);
+    /// 扫描结束：置完成标志并叫醒 UI。
+    pub fn finish(&self) {
+        self.scan.lock().unwrap().finished = true;
         notify_ui();
     }
 
@@ -158,7 +157,7 @@ impl Shared {
             items: std::mem::take(&mut data.items),
             visited: data.visited,
             current: data.current.clone(),
-            tree: data.tree.take(),
+            finished: std::mem::take(&mut data.finished),
         }
     }
 
@@ -208,8 +207,8 @@ fn run_scan(path: PathBuf, shared: Arc<Shared>) {
     Cx::post_action(ScanTotal { total });
 
     // ── 阶段二：逐条扫描 ──
-    // 注意：total == 0 时这里照样跑完，把目录树写回去 —— 侧栏行为与有图时一致。
-    let root = image_loader_core::scanner::scan_directory_streaming(&path, &mut |event| {
+    // 注意：total == 0 时这里照样跑完，把完成标志写回去。
+    image_loader_core::scanner::scan_directory_streaming(&path, &mut |event| {
         match event {
             image_loader_core::scanner::ScanEvent::Found { index, path } => {
                 // 逐条写入共享状态 + signal 叫醒 UI（signal 只负责叫醒，数据在这里）
@@ -221,11 +220,8 @@ fn run_scan(path: PathBuf, shared: Arc<Shared>) {
         }
     });
 
-    // 目录树（侧栏用）
-    shared.finish(FileTreeData {
-        dir_path: path,
-        root,
-    });
+    // 扫描跑完，通知 UI 收尾。
+    shared.finish();
 }
 
 #[cfg(test)]
@@ -275,7 +271,7 @@ mod tests {
         assert_eq!(shared.take_scan().items.len(), 1);
     }
 
-    /// 扫描主体跑完：图片数与 `count_images` 一致，索引连续，目录树到齐。
+    /// 扫描主体跑完：图片数与 `count_images` 一致，索引连续，完成标志置位。
     ///
     /// 这里直接调 `run_scan` 而不是走 TaskPool —— 单测里不需要线程池，
     /// 也避免依赖 UI 侧的 action 通道。
@@ -299,8 +295,7 @@ mod tests {
         for (i, (idx, _)) in batch.items.iter().enumerate() {
             assert_eq!(*idx, i, "index 必须连续，UI 侧靠它直接追加");
         }
-        let tree = batch.tree.expect("目录树必须写回共享状态");
-        assert_eq!(tree.dir_path, root);
+        assert!(batch.finished, "扫描结束必须置完成标志");
         assert_eq!(
             image_loader_core::scanner::count_images(&root),
             17,
@@ -310,16 +305,16 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
-    /// 空目录：没有图片，但目录树照样写回（侧栏保持一致）。
+    /// 空目录：没有图片，但完成标志照样写回（UI 能据此收尾）。
     #[test]
-    fn run_scan_on_empty_dir_still_produces_tree() {
+    fn run_scan_on_empty_dir_still_finishes() {
         let root = temp_dir("run_scan_empty");
         let shared = Arc::new(Shared::default());
         run_scan(root.clone(), Arc::clone(&shared));
 
         let batch = shared.take_scan();
         assert!(batch.items.is_empty());
-        assert!(batch.tree.is_some(), "0 张也要有目录树");
+        assert!(batch.finished, "0 张也要置完成标志");
         assert_eq!(image_loader_core::scanner::count_images(&root), 0);
 
         fs::remove_dir_all(&root).unwrap();

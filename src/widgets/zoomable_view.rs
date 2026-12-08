@@ -32,6 +32,8 @@ impl Default for ZoomConfig {
 struct DragState {
     /// 当前缩放倍数（1.0 = 原始大小）。
     zoom_level: f64,
+    /// 旋转角度（度，45 的倍数）。
+    rotation: f64,
     /// 平移偏移（屏幕坐标）。
     pan_offset: DVec2,
     /// 拖拽起始位置与起始平移，用于增量平移。
@@ -46,6 +48,7 @@ impl Default for DragState {
     fn default() -> Self {
         Self {
             zoom_level: 1.0, // 关键：初始缩放必须是 1.0（原始大小），否则图片尺寸为 0
+            rotation: 0.0,
             pan_offset: dvec2(0.0, 0.0),
             drag_start: dvec2(0.0, 0.0),
             pan_start: dvec2(0.0, 0.0),
@@ -90,6 +93,17 @@ impl Widget for ZoomableView {
         let rect = cx.peek_walk_turtle(walk);
         self.last_rect = rect;
 
+        // 把旋转量写进 Image 的 draw_bg shader（Makepad 内置 aspect-correct 旋转）。
+        // image_dim_w/h 用像素尺寸，rotation 为角度；两者都为 0 时旋转不生效。
+        let image = self.image(cx, ids!(image));
+        if let Some((w, h)) = image.size_in_pixels(cx.cx)
+            && let Some(mut inner) = image.borrow_mut()
+        {
+            inner.draw_bg.image_dim_w = w as f32;
+            inner.draw_bg.image_dim_h = h as f32;
+            inner.draw_bg.rotation = self.drag_state.rotation as f32;
+        }
+
         let zoom = self.drag_state.zoom_level;
         let pan = self.drag_state.pan_offset;
 
@@ -126,24 +140,33 @@ impl Widget for ZoomableView {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         let in_slideshow = scope.data.get::<State>().map(|s| s.in_slideshow).unwrap_or(false);
 
-        // 键盘缩放（+ / - / 0），桌面端与移动端外接键盘均适用。
-        if let Event::KeyDown(ke) = event {
-            if in_slideshow {
-                match ke.key_code {
-                    KeyCode::Equals | KeyCode::NumpadAdd => {
-                        self.adjust_zoom(cx, 1.0 + 0.02);
-                        return;
-                    }
-                    KeyCode::Minus | KeyCode::NumpadSubtract => {
-                        self.adjust_zoom(cx, 1.0 / (1.0 + 0.02));
-                        return;
-                    }
-                    KeyCode::Key0 | KeyCode::Numpad0 => {
-                        self.reset_zoom(cx);
-                        return;
-                    }
-                    _ => {}
+        // 键盘：Ctrl + 方向键旋转 ±45°；裸 +/-/0 仍可缩放（便捷保留）。
+        // 裸方向键留给 App 做上一张/下一张，这里不处理。
+        if let Event::KeyDown(ke) = event
+            && in_slideshow
+        {
+            match ke.key_code {
+                KeyCode::ArrowRight if ke.modifiers.control => {
+                    self.rotate_by(cx, 45.0, scope);
+                    return;
                 }
+                KeyCode::ArrowLeft if ke.modifiers.control => {
+                    self.rotate_by(cx, -45.0, scope);
+                    return;
+                }
+                KeyCode::Equals | KeyCode::NumpadAdd if !ke.modifiers.control => {
+                    self.adjust_zoom(cx, 1.0 + 0.02);
+                    return;
+                }
+                KeyCode::Minus | KeyCode::NumpadSubtract if !ke.modifiers.control => {
+                    self.adjust_zoom(cx, 1.0 / (1.0 + 0.02));
+                    return;
+                }
+                KeyCode::Key0 | KeyCode::Numpad0 if !ke.modifiers.control => {
+                    self.reset_zoom(cx);
+                    return;
+                }
+                _ => {}
             }
         }
 
@@ -171,8 +194,9 @@ impl Widget for ZoomableView {
                     self.drag_state.dragging = false;
                 }
             }
-            Hit::FingerScroll(fse) if in_slideshow => {
-                // 精细化滚轮缩放：滚动幅度越大缩放越快（借鉴 Robrix）。
+            Hit::FingerScroll(fse) if in_slideshow && fse.modifiers.control => {
+                // Ctrl + 滚轮缩放：向前（scroll.y < 0）放大，反之缩小。
+                // 不加 Ctrl 的滚轮不处理，交给胶片条 PortalList 横向浏览。
                 let scroll_delta = fse.scroll.y;
                 if scroll_delta != 0.0 {
                     let normalized = (scroll_delta.abs() / 200.0).clamp(0.005, 0.06);
@@ -192,21 +216,21 @@ impl Widget for ZoomableView {
         }
 
         // 双指捏合缩放（触屏多点手势）。
-        if let Event::TouchUpdate(touch_event) = event {
-            if in_slideshow {
-                if touch_event.touches.len() == 2 {
-                    let touch1 = &touch_event.touches[0];
-                    let touch2 = &touch_event.touches[1];
-                    let current_distance = (touch1.abs - touch2.abs).length();
+        if let Event::TouchUpdate(touch_event) = event
+            && in_slideshow
+        {
+            if touch_event.touches.len() == 2 {
+                let touch1 = &touch_event.touches[0];
+                let touch2 = &touch_event.touches[1];
+                let current_distance = (touch1.abs - touch2.abs).length();
 
-                    if let Some(previous_distance) = self.drag_state.previous_pinch_distance {
-                        let scale = current_distance / previous_distance;
-                        self.adjust_zoom(cx, scale);
-                    }
-                    self.drag_state.previous_pinch_distance = Some(current_distance);
-                } else {
-                    self.drag_state.previous_pinch_distance = None;
+                if let Some(previous_distance) = self.drag_state.previous_pinch_distance {
+                    let scale = current_distance / previous_distance;
+                    self.adjust_zoom(cx, scale);
                 }
+                self.drag_state.previous_pinch_distance = Some(current_distance);
+            } else {
+                self.drag_state.previous_pinch_distance = None;
             }
         }
 
@@ -215,7 +239,7 @@ impl Widget for ZoomableView {
 }
 
 impl ZoomableView {
-    /// 重置缩放与平移（切图时由 App 调用）。
+    /// 重置缩放、平移与旋转（切图时由 App 调用）。
     pub fn reset_zoom(&mut self, cx: &mut Cx) {
         self.drag_state = DragState::default();
         self.redraw(cx);
@@ -230,6 +254,15 @@ impl ZoomableView {
         } else {
             self.reset_zoom(cx);
         }
+    }
+
+    /// 旋转 ±45°（累计），同步到全局状态供 UI 显示。
+    pub fn rotate_by(&mut self, cx: &mut Cx, delta: f64, scope: &mut Scope) {
+        self.drag_state.rotation = (self.drag_state.rotation + delta).rem_euclid(360.0);
+        if let Some(state) = scope.data.get_mut::<State>() {
+            state.rotation = self.drag_state.rotation;
+        }
+        self.redraw(cx);
     }
 
     /// 以 `factor` 为乘数调整缩放，并保持中心锚点。

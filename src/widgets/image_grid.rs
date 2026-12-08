@@ -2,9 +2,10 @@ use std::sync::Arc;
 
 use makepad_widgets::*;
 use makepad_widgets::makepad_platform::thread::Class;
+use makepad_widgets::tip::TipWidgetRefExt;
 
 use crate::scan::ThumbMsg;
-use crate::state::{GridItemData, State};
+use crate::state::State;
 use crate::thumb::{
     rgba8_to_argb_u32, GRID_CARD_WIDTH, GRID_SPACING, THUMB_MAX_DIM, THUMB_MAX_IN_FLIGHT,
     THUMB_MAX_TEXTURES,
@@ -12,29 +13,12 @@ use crate::thumb::{
 use crate::widgets::image_card::ImageCardWidget;
 
 // ---------------------------------------------------------------------------
-// Immich 风格网格：一个外层 PortalList 混排「日期头」和「图片行」两种 item。
-// PortalList 支持可变高度 item 与不同 widget 模板，因此日期分组可以直接
-// 进入同一条虚拟化列表，不需要嵌套第二层 PortalList。
+// 缩略图网格：外层 PortalList 虚拟化行，内层 PortalList 虚拟化列。
+// 无日期分组、无搜索过滤，纯按 image_paths 顺序切行。
 // ---------------------------------------------------------------------------
 script_mod! {
     use mod.prelude.widgets.*
     use mod.widgets.*
-
-    mod.widgets.SectionHeaderBase = #(SectionHeader::register_widget(vm))
-    mod.widgets.SectionHeader = set_type_default() do mod.widgets.SectionHeaderBase{
-        width: Fill,
-        height: 44,
-        flow: Right,
-        align: VCenter,
-        padding: Inset{ left: 24.0, right: 24.0 }
-        section_title := Label {
-            width: Fill,
-            draw_text +: {
-                text_style +: { font_size: 14.0 }
-                color: #f0f0f2
-            }
-        }
-    }
 
     mod.widgets.ImageRowBase = #(ImageRow::register_widget(vm))
     mod.widgets.ImageRow = set_type_default() do mod.widgets.ImageRowBase{
@@ -56,7 +40,6 @@ script_mod! {
         PortalList {
             flow: Down,
             spacing: 0.0,
-            SectionHeader := mod.widgets.SectionHeader {}
             ImageRow := mod.widgets.ImageRow {}
         }
     }
@@ -78,26 +61,17 @@ impl Widget for ImageGrid {
                 let cols = ((grid_width + spacing) / (GRID_CARD_WIDTH + spacing))
                     .floor()
                     .max(1.0) as usize;
-                // 视口宽度变化 → 列数变了 → 重建日期分组的行。
+                // 视口宽度变化 → 列数变了 → 重建行。
                 if state.max_images_per_row != cols {
                     state.max_images_per_row = cols;
-                    let query = state.search_query.clone();
-                    state.rebuild_filtered(&query, cols);
+                    state.rebuild_rows(cols);
                 }
-                list.set_item_range(cx, 0, state.grid_items.len());
+                list.set_item_range(cx, 0, state.rows.len());
                 while let Some(item_idx) = list.next_visible_item(cx) {
-                    let is_header = matches!(
-                        state.grid_items.get(item_idx),
-                        Some(GridItemData::Header(_))
-                    );
-                    if item_idx >= state.grid_items.len() {
+                    if item_idx >= state.rows.len() {
                         continue;
                     }
-                    let item = if is_header {
-                        list.item(cx, item_idx, live_id!(SectionHeader))
-                    } else {
-                        list.item(cx, item_idx, live_id!(ImageRow))
-                    };
+                    let item = list.item(cx, item_idx, live_id!(ImageRow));
                     let mut item_scope = Scope::with_data_props(state, &item_idx);
                     item.draw_all(cx, &mut item_scope);
                 }
@@ -174,34 +148,6 @@ impl ImageGrid {
 }
 
 // ---------------------------------------------------------------------------
-// SectionHeader：日期分组头（Immich 的 "August 2, 2021"）
-// ---------------------------------------------------------------------------
-#[derive(Script, ScriptHook, Widget)]
-pub struct SectionHeader {
-    #[deref]
-    view: View,
-}
-
-impl Widget for SectionHeader {
-    fn draw_walk(&mut self, cx: &mut Cx2d, scope: &mut Scope, walk: Walk) -> DrawStep {
-        let item_idx = *scope.props.get::<usize>().unwrap();
-        let title = {
-            let state = scope.data.get::<State>().unwrap();
-            match state.grid_items.get(item_idx) {
-                Some(GridItemData::Header(title)) => title.clone(),
-                _ => String::new(),
-            }
-        };
-        self.label(cx, ids!(section_title)).set_text(cx, &title);
-        self.view.draw_walk(cx, scope, walk)
-    }
-
-    fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
-        self.view.handle_event(cx, event, scope)
-    }
-}
-
-// ---------------------------------------------------------------------------
 // ImageRow：一行正方形缩略图
 // ---------------------------------------------------------------------------
 #[derive(Script, ScriptHook, Widget)]
@@ -215,9 +161,9 @@ impl Widget for ImageRow {
         let item_idx = *scope.props.get::<usize>().unwrap();
         let (num_items, first_idx) = {
             let state = scope.data.get::<State>().unwrap();
-            match state.grid_items.get(item_idx) {
-                Some(GridItemData::Row { start, count }) => (*count, *start),
-                _ => (0, 0),
+            match state.rows.get(item_idx) {
+                Some(row) => (row.count, row.start),
+                None => (0, 0),
             }
         };
 
@@ -242,11 +188,10 @@ impl Widget for ImageRow {
                     if row_idx >= num_items {
                         continue;
                     }
-                    let filtered_idx = first_idx + row_idx;
-                    let (image_idx, trigger_spawn, attach_tex, spawn_path, shared) = {
+                    let image_idx = first_idx + row_idx;
+                    let (trigger_spawn, attach_tex, spawn_path, shared) = {
                         let state = scope.data.get_mut::<State>().unwrap();
                         let shared = Arc::clone(&state.shared);
-                        let image_idx = state.filtered_image_idxs[filtered_idx];
                         let already_known = state.loaded_image_idxs.contains(&image_idx)
                             || state.thumb_in_flight.contains(&image_idx)
                             || state.failed_image_idxs.contains(&image_idx);
@@ -264,7 +209,7 @@ impl Widget for ImageRow {
                         } else {
                             None
                         };
-                        (image_idx, trigger_spawn, attach_tex, spawn_path, shared)
+                        (trigger_spawn, attach_tex, spawn_path, shared)
                     };
 
                     let card = list.item(cx, row_idx, live_id!(ImageCard));
@@ -281,8 +226,14 @@ impl Widget for ImageRow {
                             do_set_tex = true;
                         }
                     }
+                    // Tooltip：把当前图片的元信息写进 Tip 包裹器，悬停时由 TipLayer 显示。
+                    let tooltip = {
+                        let state = scope.data.get::<State>().unwrap();
+                        state.image_tooltip(image_idx)
+                    };
+                    card.tip(cx, ids!(card_tip)).set_text(&tooltip);
                     if do_set_tex {
-                        card.image(cx, ids!(thumb)).set_texture(cx.cx, attach_tex);
+                        card.image(cx, ids!(card_tip.thumb)).set_texture(cx.cx, attach_tex);
                     }
                     if trigger_spawn
                         && let Some(image_path) = spawn_path {

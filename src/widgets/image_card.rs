@@ -2,8 +2,9 @@ use makepad_widgets::*;
 use crate::actions::OpenImage;
 
 // ---------------------------------------------------------------------------
-// ImageCardWidget：Immich 风格正方形缩略图 —— 无边框、无文件名、紧凑间距。
-// 点击整张卡片进入大图视图（收藏/归档在大图视图里操作，与 Immich 一致）。
+// ImageCardWidget：正方形缩略图，无边框无文件名。
+// 用 Tip 包裹缩略图：悬停时由窗口的 TipLayer 显示文件名/路径/大小/时间。
+// 点击整张卡片进入大图视图。
 // ---------------------------------------------------------------------------
 script_mod! {
     use mod.prelude.widgets.*
@@ -33,18 +34,23 @@ script_mod! {
                 }
             }
 
-            thumb := Image {
-                width: Fill,
-                height: Fill,
-                fit: ImageFit.CropToFill,
-                draw_bg +: {
-                    border_radius: 2.0
-                    pixel: fn() {
-                        let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                        sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, self.border_radius)
-                        let color = self.get_color()
-                        let mask = 1.0 - smoothstep(0.0, 1.0, sdf.shape)
-                        return Pal.premul(vec4(color.xyz, color.w * self.opacity * mask))
+            card_tip := Tip {
+                place: Bottom
+                wrap_width: 420.0
+                delay_secs: 0.3
+                thumb := Image {
+                    width: Fill,
+                    height: Fill,
+                    fit: ImageFit.CropToFill,
+                    draw_bg +: {
+                        border_radius: 2.0
+                        pixel: fn() {
+                            let sdf = Sdf2d.viewport(self.pos * self.rect_size)
+                            sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, self.border_radius)
+                            let color = self.get_color()
+                            let mask = 1.0 - smoothstep(0.0, 1.0, sdf.shape)
+                            return Pal.premul(vec4(color.xyz, color.w * self.opacity * mask))
+                        }
                     }
                 }
             }
