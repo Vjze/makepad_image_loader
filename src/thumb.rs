@@ -9,4 +9,5 @@ pub(crate) const THUMB_MAX_TEXTURES: usize = image_loader_core::thumbnail::THUMB
 // 网格卡片尺寸（Immich 复刻：正方形缩略图、无文件名、紧凑间距）。
 // Rust 列数计算与 DSL 的 ImageCardWidget.width / ImageRow 高度共用同一口径。
 pub(crate) const GRID_CARD_WIDTH: f64 = 168.0;
-pub(crate) const GRID_SPACING: f64 = 4.0;
+/// 卡片之间的间隙，须与 image_grid.rs 里 PortalList 的 spacing 一致。
+pub(crate) const GRID_SPACING: f64 = 12.0;

@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use makepad_widgets::*;
 use makepad_widgets::makepad_platform::thread::Class;
-use makepad_widgets::tip::TipWidgetRefExt;
 
 use crate::scan::ThumbMsg;
 use crate::state::State;
@@ -28,7 +27,7 @@ script_mod! {
             width: Fill,
             height: 168,
             flow: Right,
-            spacing: 4.0,
+            spacing: 12.0,
             ImageCard := mod.widgets.ImageCardWidget {}
         }
     }
@@ -39,7 +38,7 @@ script_mod! {
         height: Fill,
         PortalList {
             flow: Down,
-            spacing: 0.0,
+            spacing: 12.0,
             ImageRow := mod.widgets.ImageRow {}
         }
     }
@@ -213,9 +212,16 @@ impl Widget for ImageRow {
                     };
 
                     let card = list.item(cx, row_idx, live_id!(ImageCard));
+                    // Tooltip：把当前图片的元信息写进卡片，悬停时由卡片发
+                    // TipAction，TipLayer 显示 文件名/路径/大小/创建时间。
+                    let tooltip = {
+                        let state = scope.data.get::<State>().unwrap();
+                        state.image_tooltip(image_idx)
+                    };
                     let mut do_set_tex = false;
                     if let Some(mut c) = card.borrow_mut::<ImageCardWidget>() {
                         c.image_index = image_idx;
+                        c.tooltip_text = tooltip;
                         if attach_tex.is_some() {
                             if c.last_thumb_idx != Some(image_idx) {
                                 c.last_thumb_idx = Some(image_idx);
@@ -226,14 +232,8 @@ impl Widget for ImageRow {
                             do_set_tex = true;
                         }
                     }
-                    // Tooltip：把当前图片的元信息写进 Tip 包裹器，悬停时由 TipLayer 显示。
-                    let tooltip = {
-                        let state = scope.data.get::<State>().unwrap();
-                        state.image_tooltip(image_idx)
-                    };
-                    card.tip(cx, ids!(card_tip)).set_text(&tooltip);
                     if do_set_tex {
-                        card.image(cx, ids!(card_tip.thumb)).set_texture(cx.cx, attach_tex);
+                        card.image(cx, ids!(card.media.thumb)).set_texture(cx.cx, attach_tex);
                     }
                     if trigger_spawn
                         && let Some(image_path) = spawn_path {

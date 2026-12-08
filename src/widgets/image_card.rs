@@ -1,10 +1,15 @@
 use makepad_widgets::*;
+
 use crate::actions::OpenImage;
 
 // ---------------------------------------------------------------------------
-// ImageCardWidget：正方形缩略图，无边框无文件名。
-// 用 Tip 包裹缩略图：悬停时由窗口的 TipLayer 显示文件名/路径/大小/时间。
-// 点击整张卡片进入大图视图。
+// ImageCardWidget：卡片包裹的缩略图。
+//   - 外层用内建 Card（Outlined 描边卡片）包裹图片，网格按间距排布；
+//   - 悬停时由本组件自己发 TipAction::HoverInWith（内建 Tip 依赖它包裹的
+//     子控件 claim 指针，而这里子控件是 Image —— Image 不 claim，
+//     于是内建 Tip 永远收不到悬停，改为卡片自己 raise 气泡）；
+//   - TipLayer 收到后按 anchor 位置绘制 文件名/路径/大小/创建时间；
+//   - 点击整张卡片进入大图视图。
 // ---------------------------------------------------------------------------
 script_mod! {
     use mod.prelude.widgets.*
@@ -15,7 +20,7 @@ script_mod! {
         ..mod.widgets.RoundedView {
             width: 168,
             height: 168,
-            flow: Overlay,
+            flow: Down,
 
             animator: Animator {
                 hover: {
@@ -34,23 +39,23 @@ script_mod! {
                 }
             }
 
-            card_tip := Tip {
-                place: Bottom
-                wrap_width: 420.0
-                delay_secs: 0.3
-                thumb := Image {
+            card := mod.widgets.Card {
+                width: Fill,
+                height: Fill,
+                appearance: Outlined,
+                radius: 8.0,
+                palette: mod.widgets.CardPalette {
+                    outline: #x2f2f36
+                }
+                media: View {
                     width: Fill,
                     height: Fill,
-                    fit: ImageFit.CropToFill,
-                    draw_bg +: {
-                        border_radius: 2.0
-                        pixel: fn() {
-                            let sdf = Sdf2d.viewport(self.pos * self.rect_size)
-                            sdf.box(0.0, 0.0, self.rect_size.x, self.rect_size.y, self.border_radius)
-                            let color = self.get_color()
-                            let mask = 1.0 - smoothstep(0.0, 1.0, sdf.shape)
-                            return Pal.premul(vec4(color.xyz, color.w * self.opacity * mask))
-                        }
+                    padding: Inset{ left: 6.0 top: 6.0 right: 6.0 bottom: 6.0 }
+                    thumb := Image {
+                        width: Fill,
+                        height: Fill,
+                        fit: ImageFit.CropToFill,
+                        draw_bg +: { border_radius: 4.0 }
                     }
                 }
             }
@@ -68,6 +73,9 @@ pub struct ImageCardWidget {
     pub is_hovering: bool,
     #[rust]
     pub last_thumb_idx: Option<usize>,
+    /// 悬停气泡的文本（文件名/路径/大小/创建时间），由网格每帧写入。
+    #[rust]
+    pub tooltip_text: String,
 }
 
 impl Widget for ImageCardWidget {
@@ -85,6 +93,7 @@ impl Widget for ImageCardWidget {
                 if !self.is_hovering {
                     self.is_hovering = true;
                     self.view.animator_play(cx, ids!(hover.on));
+                    self.raise_tip(cx);
                     self.redraw(cx);
                 }
             }
@@ -92,6 +101,7 @@ impl Widget for ImageCardWidget {
                 if self.is_hovering {
                     self.is_hovering = false;
                     self.view.animator_play(cx, ids!(hover.off));
+                    self.drop_tip(cx);
                     self.redraw(cx);
                 }
             }
@@ -108,6 +118,34 @@ impl Widget for ImageCardWidget {
             _ => {}
         }
         self.view.handle_event(cx, event, scope);
+    }
+}
+
+impl ImageCardWidget {
+    /// 悬停气泡：直接发 TipAction，TipLayer 会按 anchor 定位绘制。
+    fn raise_tip(&mut self, cx: &mut Cx) {
+        if self.tooltip_text.is_empty() {
+            return;
+        }
+        let anchor = self.view.area().rect(cx);
+        let request = makepad_widgets::tip::TipRequest {
+            text: self.tooltip_text.clone(),
+            anchor,
+            place: makepad_widgets::tip::TipPlace::Bottom,
+            arrow: false,
+            wrap_width: 380.0,
+            delay_secs: 0.25,
+            intent: makepad_widgets::badge::BadgeIntent::Neutral,
+        };
+        cx.widget_action(
+            self.widget_uid(),
+            makepad_widgets::tip::TipAction::HoverInWith(request),
+        );
+    }
+
+    /// 离开时收起气泡（TipLayer 按 widget_uid 匹配 owner）。
+    fn drop_tip(&mut self, cx: &mut Cx) {
+        cx.widget_action(self.widget_uid(), makepad_widgets::tip::TipAction::HoverOut);
     }
 }
 

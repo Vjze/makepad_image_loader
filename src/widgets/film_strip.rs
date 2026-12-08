@@ -85,7 +85,7 @@ impl Widget for FilmStrip {
                     if row_idx >= num {
                         continue;
                     }
-                    let (trigger_spawn, attach_tex, spawn_path, shared) = {
+                    let (trigger_spawn, attach_tex, spawn_path, shared, tooltip) = {
                         let shared = Arc::clone(&state.shared);
                         let already_known = state.loaded_image_idxs.contains(&row_idx)
                             || state.thumb_in_flight.contains(&row_idx)
@@ -104,7 +104,8 @@ impl Widget for FilmStrip {
                         } else {
                             None
                         };
-                        (trigger_spawn, attach_tex, spawn_path, shared)
+                        let tooltip = state.image_tooltip(row_idx);
+                        (trigger_spawn, attach_tex, spawn_path, shared, tooltip)
                     };
 
                     let thumb = list.item(cx, row_idx, live_id!(FilmThumbItem));
@@ -122,6 +123,7 @@ impl Widget for FilmStrip {
                     if let Some(mut t) = thumb.borrow_mut::<FilmThumb>() {
                         t.image_index = row_idx;
                         t.selected = selected;
+                        t.tooltip_text = tooltip;
                         if attach_tex.is_some() {
                             if t.last_thumb_idx != Some(row_idx) {
                                 t.last_thumb_idx = Some(row_idx);
@@ -246,6 +248,12 @@ pub struct FilmThumb {
     pub selected: bool,
     #[rust]
     pub last_thumb_idx: Option<usize>,
+    /// 当前是否悬停在本卡片上。
+    #[rust]
+    pub hovering: bool,
+    /// 悬停气泡文本（文件名/路径/大小/创建时间）。
+    #[rust]
+    pub tooltip_text: String,
 }
 
 impl Widget for FilmThumb {
@@ -255,18 +263,58 @@ impl Widget for FilmThumb {
 
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, scope: &mut Scope) {
         let area = self.view.area();
-        if let Hit::FingerUp(fe) = event.hits(cx, area)
-            && fe.is_over
-            && fe.was_tap()
-            && fe.is_primary_hit()
-        {
-            cx.widget_action(
-                self.widget_uid(),
-                FilmStripPick {
-                    image_index: self.image_index,
-                },
-            );
+        match event.hits(cx, area) {
+            Hit::FingerHoverIn(_) => {
+                if !self.hovering {
+                    self.hovering = true;
+                    self.raise_tip(cx);
+                    self.redraw(cx);
+                }
+            }
+            Hit::FingerHoverOut(_) => {
+                if self.hovering {
+                    self.hovering = false;
+                    self.drop_tip(cx);
+                    self.redraw(cx);
+                }
+            }
+            Hit::FingerUp(fe) if fe.is_over && fe.was_tap() && fe.is_primary_hit() => {
+                cx.widget_action(
+                    self.widget_uid(),
+                    FilmStripPick {
+                        image_index: self.image_index,
+                    },
+                );
+            }
+            _ => {}
         }
         self.view.handle_event(cx, event, scope);
+    }
+}
+
+impl FilmThumb {
+    /// 悬停气泡：直接发 TipAction，TipLayer 按 anchor 定位绘制。
+    fn raise_tip(&mut self, cx: &mut Cx) {
+        if self.tooltip_text.is_empty() {
+            return;
+        }
+        let anchor = self.view.area().rect(cx);
+        let request = makepad_widgets::tip::TipRequest {
+            text: self.tooltip_text.clone(),
+            anchor,
+            place: makepad_widgets::tip::TipPlace::Top,
+            arrow: false,
+            wrap_width: 380.0,
+            delay_secs: 0.25,
+            intent: makepad_widgets::badge::BadgeIntent::Neutral,
+        };
+        cx.widget_action(
+            self.widget_uid(),
+            makepad_widgets::tip::TipAction::HoverInWith(request),
+        );
+    }
+
+    fn drop_tip(&mut self, cx: &mut Cx) {
+        cx.widget_action(self.widget_uid(), makepad_widgets::tip::TipAction::HoverOut);
     }
 }
